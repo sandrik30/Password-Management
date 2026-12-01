@@ -65,6 +65,12 @@
             <button type="button" class="login-button" disabled="@busy" @onclick="HandleLogin">
                 @(busy ? LanguageService.GetText("pleaseWait") : LanguageService.GetText("loginButton"))
             </button>
+            @if (loggedIn)
+            {
+                <button type="button" class="pm-secondary-action" disabled="@busy" @onclick="HandleLogout">
+                    @LanguageService.GetText("logout")
+                </button>
+            }
             <p role="status" class="login-message @messageClass">@message</p>
             <div class="register-text">
                 @LanguageService.GetText("noAccount") <a href="/register">@LanguageService.GetText("signUp")</a>
@@ -82,6 +88,9 @@
     private string message = "";
     private string messageClass = "";
     private bool busy;
+    private bool loggedIn;
+
+    protected override void OnInitialized() => loggedIn = TcpClient.HasSession;
 
     private void TogglePassword() => passwordInputType = passwordInputType == "password" ? "text" : "password";
     private void RefreshLanguage() { message = ""; messageClass = ""; }
@@ -94,11 +103,35 @@
         try
         {
             string result = await TcpClient.LoginAsync(username.Trim(), password);
-            message = LanguageService.GetText(result is "loginSuccess" or "invalidLogin" or "emptyFields" ? result : "serverError");
-            messageClass = result == "loginSuccess" ? "success-message" : "error-message";
+            message = LanguageService.GetText(result is "loginSuccess" or "invalidLogin" or "emptyFields" or "tooManyLoginAttempts" ? result : "serverError");
+            loggedIn = result == "loginSuccess";
+            messageClass = loggedIn ? "success-message" : "error-message";
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException or System.Security.Authentication.AuthenticationException or InvalidOperationException)
         { message = LanguageService.GetText("cannotConnect"); messageClass = "error-message"; }
+        finally { busy = false; }
+    }
+
+    private async Task HandleLogout()
+    {
+        busy = true;
+        try
+        {
+            await TcpClient.LogoutAsync();
+            loggedIn = false;
+            password = "";
+            message = LanguageService.GetText("loggedOut");
+            messageClass = "success-message";
+        }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or
+            OperationCanceledException or TimeoutException or System.Security.Authentication.AuthenticationException or
+            InvalidOperationException)
+        {
+            loggedIn = false;
+            password = "";
+            message = LanguageService.GetText("sessionExpired");
+            messageClass = "error-message";
+        }
         finally { busy = false; }
     }
 }

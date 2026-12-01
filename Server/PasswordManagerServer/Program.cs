@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Mail;
 using System.Net.Sockets;
+using System.Net.Security;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,6 +16,9 @@ string connectionString = configuration.GetConnectionString("PostgreSQL")
     ?? throw new InvalidOperationException("PostgreSQL connection string not found in User Secrets.");
 
 const int port = 5000;
+const int maxRequestBytes = 8192;
+var loginLimiter = new LoginAttemptLimiter();
+using var tlsCertificate = TlsCertificateLoader.Load(configuration["Tls:CertificateThumbprint"]);
 const int maxAttempts = 5;
 TimeSpan codeLifetime = TimeSpan.FromMinutes(10);
 TimeSpan resendDelay = TimeSpan.FromSeconds(60);
@@ -22,36 +27,68 @@ await InitializeSchema();
 using Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
 listener.Listen(10);
-Console.WriteLine("TCP Server v1.7.0 started on 127.0.0.1:5000");
+Console.WriteLine("TCP Server v1.8.0 (TLS) started on 127.0.0.1:5000");
 
+// The existing custom TCP Socket remains the transport. TLS is layered on top.
+using var clientSlots = new SemaphoreSlim(32);
 while (true)
 {
-    Socket client = await listener.AcceptAsync();
+    await clientSlots.WaitAsync();
+    Socket client;
+    try { client = await listener.AcceptAsync(); }
+    catch { clientSlots.Release(); throw; }
     _ = Task.Run(async () =>
     {
         using (client)
         {
             try
             {
-                using var stream = new NetworkStream(client, ownsSocket: false);
-                using var reader = new StreamReader(stream, Encoding.UTF8);
-                using var writer = new StreamWriter(stream, new UTF8Encoding(false)) { AutoFlush = true };
-                string? json = await reader.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                string result = "invalidRequest";
-                if (json is not null && json.Length < 16000)
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                using var transport = new NetworkStream(client, ownsSocket: false);
+                using var tls = new SslStream(transport, leaveInnerStreamOpen: false);
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
-                    var request = JsonSerializer.Deserialize<TcpRequest>(json);
+                    ServerCertificate = tlsCertificate,
+                    ClientCertificateRequired = false,
+                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                }, deadline.Token);
+                string? json = await ReadRequestLineAsync(tls, deadline.Token);
+                string result = "invalidRequest";
+                if (json is not null)
+                {
+                    TcpRequest? request = JsonSerializer.Deserialize<TcpRequest>(json);
                     if (request is not null) result = await ProcessRequest(request);
                 }
-                await writer.WriteLineAsync(result);
+                using var writer = new StreamWriter(tls, new UTF8Encoding(false), 1024, leaveOpen: true)
+                { AutoFlush = true };
+                await writer.WriteLineAsync(result).WaitAsync(deadline.Token);
             }
             catch (Exception ex)
             {
-                // Never log passwords, verification codes, raw requests, or connection secrets.
+                // Do not log raw JSON, passwords, tokens, mail codes, or DB secrets.
                 Console.Error.WriteLine($"TCP request failed: {ex.GetType().Name}");
             }
+            finally { clientSlots.Release(); }
         }
     });
+}
+
+async Task<string?> ReadRequestLineAsync(Stream stream, CancellationToken ct)
+{
+    using var buffer = new MemoryStream();
+    byte[] singleByte = new byte[1];
+    while (true)
+    {
+        int bytes = await stream.ReadAsync(singleByte.AsMemory(0, 1), ct);
+        if (bytes == 0) return buffer.Length == 0 ? null : throw new InvalidDataException("Incomplete message.");
+        if (singleByte[0] == (byte)'\n') break;
+        if (buffer.Length >= maxRequestBytes) throw new InvalidDataException("TCP message too large.");
+        buffer.WriteByte(singleByte[0]);
+    }
+    byte[] payload = buffer.ToArray();
+    if (payload.Length > 0 && payload[^1] == (byte)'\r')
+        Array.Resize(ref payload, payload.Length - 1);
+    return new UTF8Encoding(false, true).GetString(payload);
 }
 
 async Task InitializeSchema()
@@ -73,6 +110,12 @@ async Task InitializeSchema()
             attempts INTEGER NOT NULL DEFAULT 0,
             last_sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS auth_sessions (
+            token_hash TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            expires_at TIMESTAMPTZ NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
         """;
     await using var db = await OpenDb();
     await using var command = new NpgsqlCommand(sql, db);
@@ -86,8 +129,8 @@ async Task<NpgsqlConnection> OpenDb()
     return db;
 }
 
-static string HashPassword(string password) => Convert.ToHexString(
-    SHA256.HashData(Encoding.UTF8.GetBytes(password)));
+// New accounts use salted PBKDF2. Old SHA-256 accounts are upgraded after successful Login.
+static string HashPassword(string password) => PasswordHashing.Hash(password);
 
 static bool IsValidEmail(string? value)
 {
@@ -156,6 +199,8 @@ async Task<string> ProcessRequest(TcpRequest req)
     return req.Command switch
     {
         "LOGIN" => await Login(req),
+        "LOGOUT" => await Logout(req),
+        "VALIDATE_SESSION" => await ValidateSession(req),
         "REGISTER" => await Register(req),
         "VERIFY_EMAIL" => await VerifyEmail(req),
         "RESEND_VERIFY" => await ResendEmail(req),
@@ -168,14 +213,60 @@ async Task<string> ProcessRequest(TcpRequest req)
 
 async Task<string> Login(TcpRequest req)
 {
-    if (string.IsNullOrWhiteSpace(req.Username) || string.IsNullOrWhiteSpace(req.Password)) return "emptyFields";
+    string username = (req.Username ?? "").Trim();
+    if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(req.Password)) return "emptyFields";
+    if (username.Length > 64 || req.Password.Length > 1024) return "invalidLogin";
+    if (loginLimiter.IsBlocked(username)) return "tooManyLoginAttempts";
     await using var db = await OpenDb();
-    const string sql = "SELECT COUNT(*) FROM users WHERE username = @u AND password_hash = @h";
-    await using var cmd = new NpgsqlCommand(sql, db);
-    cmd.Parameters.AddWithValue("u", req.Username);
-    cmd.Parameters.AddWithValue("h", HashPassword(req.Password));
-    long count = (long)(await cmd.ExecuteScalarAsync() ?? 0L);
-    return count == 1 ? "loginSuccess" : "invalidLogin";
+    await using var cmd = new NpgsqlCommand("SELECT password_hash FROM users WHERE username = @u", db);
+    cmd.Parameters.AddWithValue("u", username);
+    string? storedHash = (await cmd.ExecuteScalarAsync()) as string;
+    bool valid = PasswordHashing.Verify(req.Password, storedHash, out bool legacy);
+    if (!valid)
+    {
+        loginLimiter.Failure(username);
+        return "invalidLogin";
+    }
+    loginLimiter.Success(username);
+    if (legacy)
+    {
+        // Compare-and-swap: a concurrent password change cannot be overwritten.
+        await using var migrate = new NpgsqlCommand(
+            "UPDATE users SET password_hash=@new WHERE username=@u AND password_hash=@old", db);
+        migrate.Parameters.AddWithValue("new", HashPassword(req.Password));
+        migrate.Parameters.AddWithValue("u", username);
+        migrate.Parameters.AddWithValue("old", storedHash!);
+        if (await migrate.ExecuteNonQueryAsync() != 1) return "invalidLogin";
+    }
+    string token = SessionSecurity.NewToken();
+    await using var session = new NpgsqlCommand(
+        "INSERT INTO auth_sessions(token_hash,username,expires_at) VALUES(@h,@u,@exp)", db);
+    session.Parameters.AddWithValue("h", SessionSecurity.TokenHash(token));
+    session.Parameters.AddWithValue("u", username);
+    session.Parameters.AddWithValue("exp", DateTime.UtcNow.AddMinutes(30));
+    await session.ExecuteNonQueryAsync();
+    // Token is sent only inside an authenticated TLS stream.
+    return "loginSuccess|" + token;
+}
+
+async Task<string> ValidateSession(TcpRequest req)
+{
+    if (!SessionSecurity.IsValidToken(req.SessionToken)) return "sessionExpired";
+    await using var db = await OpenDb();
+    await using var cmd = new NpgsqlCommand(
+        "SELECT COUNT(*) FROM auth_sessions WHERE token_hash=@h AND expires_at>NOW()", db);
+    cmd.Parameters.AddWithValue("h", SessionSecurity.TokenHash(req.SessionToken));
+    return (long)(await cmd.ExecuteScalarAsync() ?? 0L) == 1 ? "sessionValid" : "sessionExpired";
+}
+
+async Task<string> Logout(TcpRequest req)
+{
+    if (!SessionSecurity.IsValidToken(req.SessionToken)) return "loggedOut";
+    await using var db = await OpenDb();
+    await using var cmd = new NpgsqlCommand("DELETE FROM auth_sessions WHERE token_hash=@h", db);
+    cmd.Parameters.AddWithValue("h", SessionSecurity.TokenHash(req.SessionToken));
+    await cmd.ExecuteNonQueryAsync();
+    return "loggedOut";
 }
 
 async Task<bool> UserExists(NpgsqlConnection db, string email, string? username = null)
@@ -202,7 +293,7 @@ async Task<string> Register(TcpRequest req)
     string username = (req.Username ?? "").Trim();
     if (!IsValidEmail(email)) return "invalidEmail";
     if (!Regex.IsMatch(username, @"^[A-Za-z0-9_.-]{3,64}$")) return "invalidUsername";
-    if (string.IsNullOrEmpty(req.Password) || req.Password.Length < 8) return "weakPassword";
+    if (string.IsNullOrEmpty(req.Password) || req.Password.Length < 8 || req.Password.Length > 1024) return "weakPassword";
     if (!IsMailReady()) return "emailNotConfigured";
     await using var db = await OpenDb();
     if (await UserExists(db, email, username)) return "userAlreadyExists";
@@ -344,7 +435,7 @@ async Task<string> VerifyReset(TcpRequest req)
 async Task<string> ResetPassword(TcpRequest req)
 {
     string email = (req.Email ?? "").Trim().ToLowerInvariant();
-    if ((req.Password ?? "").Length < 8) return "weakPassword";
+    if ((req.Password ?? "").Length < 8 || (req.Password ?? "").Length > 1024) return "weakPassword";
     await using var db = await OpenDb();
     string checkedCode = await CheckCode(db, "password_reset_tokens", "reset", email, req.Code ?? "");
     if (checkedCode != "codeValid") return checkedCode;
@@ -361,8 +452,12 @@ async Task<string> ResetPassword(TcpRequest req)
     change.Parameters.AddWithValue("h", HashPassword(req.Password ?? ""));
     change.Parameters.AddWithValue("e", email);
     if (await change.ExecuteNonQueryAsync() < 1) return "invalidRequest";
+    await using var revoke = new NpgsqlCommand(
+        "DELETE FROM auth_sessions WHERE username IN (SELECT username FROM users WHERE lower(email)=@e)", db, tx);
+    revoke.Parameters.AddWithValue("e", email);
+    await revoke.ExecuteNonQueryAsync();
     await tx.CommitAsync();
     return "passwordReset";
 }
 
-record TcpRequest(string Command, string Username, string Email, string Password, string Code = "");
+record TcpRequest(string Command, string Username, string Email, string Password, string Code = "", string SessionToken = "");
