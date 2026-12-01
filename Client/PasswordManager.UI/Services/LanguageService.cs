@@ -1,153 +1,261 @@
+using System.Collections.Generic;
+
 namespace PasswordManager.UI.Services;
 
-public class LanguageService
+public sealed class LanguageService
 {
-    public string CurrentLanguage { get; private set; } = "EN";
+    private readonly PreferencesStore preferences;
+    public string CurrentLanguage { get; private set; }
 
-
-    private Dictionary<string, Dictionary<string, string>> translations =
-        new Dictionary<string, Dictionary<string, string>>
+    public LanguageService(PreferencesStore preferences)
     {
-        {
-            "EN",
-            new Dictionary<string, string>
-            {
-                { "mainTitle", "Your digital security starts here." },
-                { "mainDescription", "Keep your passwords protected and manage your accounts from one secure place." },
-
-                { "welcome", "Welcome back" },
-                { "loginDescription", "Log in to access your secure vault." },
-
-                { "username", "Username" },
-                { "usernamePlaceholder", "Enter your username" },
-
-                { "masterPassword", "Master Password" },
-                { "passwordPlaceholder", "Enter your master password" },
-
-                { "show", "Show" },
-                { "hide", "Hide" },
-
-                { "rememberMe", "Remember me" },
-                { "forgotPassword", "Forgot password?" },
-
-                { "loginButton", "Log In" },
-
-                { "emptyFields", "Please fill in all fields" },
-                { "loginSuccess", "Login successful" },
-
-                { "noAccount", "Don't have an account?" },
-                { "signUp", "Sign Up" },
-
-                { "settings", "Settings" },
-                { "language", "Language" },
-                { "appearance", "Appearance" },
-                { "darkMode", "Dark mode" },
-                { "about", "About" },
-                { "version", "Version" },
-                { "aboutText", "Secure password management in one place." },
-
-                { "registerTitle", "Create your account" },
-                { "registerDescription", "Create an account to start protecting your passwords." },
-
-                { "email", "Email" },
-                { "emailPlaceholder", "Enter your email" },
-
-                { "confirmPassword", "Confirm Master Password" },
-                { "confirmPasswordPlaceholder", "Enter your master password again" },
-
-                { "createAccount", "Create Account" },
-
-                { "alreadyHaveAccount", "Already have an account?" },
-                { "logIn", "Log In" },
-                { "invalidLogin", "Incorrect username or password" },
-                { "userAlreadyExists", "Username or email already exists" },
-
-                { "passwordsNotMatch", "Passwords do not match" },
-                { "accountCreated", "Account created successfully" },
-
-                { "forgotTitle", "Recover your account" },
-                { "forgotDescription", "Enter your email address to receive a password recovery link." },
-                { "recoveryButton", "Send Recovery Email" },
-                { "backToLogin", "Back to Login" },
-                { "recoverySent", "Recovery email sent successfully" }
-            }
-        },
-
-        {
-            "HE",
-            new Dictionary<string, string>
-            {
-                { "mainTitle", "האבטחה הדיגיטלית שלך מתחילה כאן." },
-                { "mainDescription", "שמור על הסיסמאות שלך מוגנות ונהל את החשבונות שלך במקום מאובטח אחד." },
-
-                { "welcome", "ברוך שובך" },
-                { "loginDescription", "התחבר כדי לגשת לכספת המאובטחת שלך." },
-
-                { "username", "שם משתמש" },
-                { "usernamePlaceholder", "הכנס שם משתמש" },
-
-                { "masterPassword", "סיסמה ראשית" },
-                { "passwordPlaceholder", "הכנס סיסמה ראשית" },
-
-                { "show", "הצג" },
-                { "hide", "הסתר" },
-
-                { "rememberMe", "זכור אותי" },
-                { "forgotPassword", "שכחת סיסמה?" },
-
-                { "loginButton", "התחבר" },
-
-                { "emptyFields", "נא למלא את כל השדות" },
-                { "loginSuccess", "ההתחברות בוצעה בהצלחה" },
-
-                { "noAccount", "אין לך חשבון?" },
-                { "signUp", "הרשמה" },
-
-                { "settings", "הגדרות" },
-                { "language", "שפה" },
-                { "appearance", "תצוגה" },
-                { "darkMode", "מצב כהה" },
-                { "about", "אודות" },
-                { "version", "גרסה" },
-                { "aboutText", "ניהול מאובטח של הסיסמאות שלך במקום אחד." },
-
-                { "registerTitle", "צור את החשבון שלך" },
-                { "registerDescription", "צור חשבון כדי להתחיל להגן על הסיסמאות שלך." },
-
-                { "email", "אימייל" },
-                { "emailPlaceholder", "הכנס כתובת אימייל" },
-
-                { "confirmPassword", "אימות סיסמה ראשית" },
-                { "confirmPasswordPlaceholder", "הכנס שוב את הסיסמה הראשית" },
-
-                { "createAccount", "צור חשבון" },
-
-                { "alreadyHaveAccount", "כבר יש לך חשבון?" },
-                { "logIn", "התחבר" },
-                { "invalidLogin", "שם המשתמש או הסיסמה שגויים" },
-                { "userAlreadyExists", "שם המשתמש או כתובת האימייל כבר קיימים" },
-
-                { "passwordsNotMatch", "הסיסמאות אינן תואמות" },
-                { "accountCreated", "החשבון נוצר בהצלחה" },
-
-                { "forgotTitle", "שחזור החשבון שלך" },
-                { "forgotDescription", "הכנס את כתובת האימייל שלך כדי לקבל קישור לשחזור הסיסמה." },
-                { "recoveryButton", "שלח אימייל לשחזור" },
-                { "backToLogin", "חזרה להתחברות" },
-                { "recoverySent", "אימייל השחזור נשלח בהצלחה" }
-            }
-        }
-    };
-
-
-    public string GetText(string key)
-    {
-        return translations[CurrentLanguage][key];
+        this.preferences = preferences;
+        CurrentLanguage = preferences.Language;
     }
 
+    private static readonly Dictionary<string, Dictionary<string, string>> Translations = new()
+    {
+        ["EN"] = new Dictionary<string, string>
+        {
+            ["mainTitle"] = "Your digital security starts here.",
+            ["mainDescription"] = "Keep your passwords protected and manage your accounts from one secure place.",
+            ["welcome"] = "Welcome back",
+            ["loginDescription"] = "Log in to access your secure vault.",
+            ["username"] = "Username",
+            ["usernamePlaceholder"] = "Enter your username",
+            ["password"] = "Password",
+            ["passwordPlaceholder"] = "Enter your password",
+            ["show"] = "Show",
+            ["hide"] = "Hide",
+            ["rememberMe"] = "Remember me",
+            ["forgotPassword"] = "Forgot password?",
+            ["loginButton"] = "Log In",
+            ["emptyFields"] = "Please fill in all fields",
+            ["loginSuccess"] = "Login successful!",
+            ["noAccount"] = "Don't have an account?",
+            ["signUp"] = "Sign Up",
+            ["settings"] = "Settings",
+            ["language"] = "Language",
+            ["appearance"] = "Appearance",
+            ["darkMode"] = "Dark mode",
+            ["lightMode"] = "Light mode",
+            ["systemMode"] = "Use Windows theme",
+            ["about"] = "About",
+            ["version"] = "Version",
+            ["aboutText"] = "Desktop authentication with a custom TCP client, C# and PostgreSQL. Password vault features are in development.",
+            ["restoreDefaults"] = "Restore defaults",
+            ["preferences"] = "Preferences",
+            ["techDetails"] = "WPF · Blazor Hybrid · .NET · TCP · PostgreSQL",
+            ["registerTitle"] = "Create your account",
+            ["registerDescription"] = "Create an account to start protecting your passwords.",
+            ["email"] = "Email",
+            ["emailPlaceholder"] = "Enter your email",
+            ["confirmPassword"] = "Confirm Password",
+            ["confirmPasswordPlaceholder"] = "Enter your password again",
+            ["createAccount"] = "Create Account",
+            ["alreadyHaveAccount"] = "Already have an account?",
+            ["logIn"] = "Log In",
+            ["invalidLogin"] = "Incorrect username or password.",
+            ["userAlreadyExists"] = "Username or email already exists.",
+            ["passwordsNotMatch"] = "Passwords do not match.",
+            ["accountCreated"] = "Account created successfully.",
+            ["forgotTitle"] = "Recover your account",
+            ["forgotDescription"] = "Enter your email to receive a password reset code.",
+            ["recoveryButton"] = "Send reset code",
+            ["backToLogin"] = "Back to Login",
+            ["recoverySent"] = "If this email is registered, a code will be sent.",
+            ["resetRequested"] = "If this email is registered, a code will be sent.",
+            ["invalidEmail"] = "Enter a valid email address.",
+            ["weakPassword"] = "Use at least 8 characters for your password.",
+            ["verificationTitle"] = "Verify your email",
+            ["verificationDescription"] = "Enter the 6-digit code we sent to your email.",
+            ["code"] = "Verification code",
+            ["codePlaceholder"] = "6-digit code",
+            ["verifyEmail"] = "Verify email",
+            ["resendCode"] = "Resend code",
+            ["verificationRequired"] = "We sent a verification code to your email.",
+            ["emailVerified"] = "Email verified! Your account is ready.",
+            ["invalidCode"] = "Incorrect verification code.",
+            ["codeExpired"] = "The code has expired. Request a new one.",
+            ["tooManyAttempts"] = "Too many attempts. Request a new code.",
+            ["tooManyRequests"] = "Please wait before requesting another code.",
+            ["newPassword"] = "New password",
+            ["confirmNewPassword"] = "Confirm new password",
+            ["verifyCode"] = "Verify code",
+            ["codeValid"] = "Code accepted. Enter a new password.",
+            ["resetPassword"] = "Set new password",
+            ["passwordReset"] = "Password updated. You can sign in.",
+            ["emailNotConfigured"] = "Email delivery is not configured on the server.",
+            ["emailSendFailed"] = "Could not send the email. Try again later.",
+            ["serverError"] = "Server error. Please try again.",
+            ["cannotConnect"] = "Cannot connect to TCP server.",
+            ["pleaseWait"] = "Please wait…",
+            ["invalidUsername"] = "Username must have 3–64 characters: letters, digits, _, . or -.",
+        },
+        ["HE"] = new Dictionary<string, string>
+        {
+            ["mainTitle"] = "האבטחה הדיגיטלית שלך מתחילה כאן.",
+            ["mainDescription"] = "שמור על הסיסמאות שלך מוגנות ונהל את החשבונות שלך במקום מאובטח אחד.",
+            ["welcome"] = "ברוך שובך",
+            ["loginDescription"] = "התחבר כדי לגשת לכספת המאובטחת שלך.",
+            ["username"] = "שם משתמש",
+            ["usernamePlaceholder"] = "הכנס שם משתמש",
+            ["password"] = "סיסמה",
+            ["passwordPlaceholder"] = "הכנס סיסמה",
+            ["show"] = "הצג",
+            ["hide"] = "הסתר",
+            ["rememberMe"] = "זכור אותי",
+            ["forgotPassword"] = "שכחת סיסמה?",
+            ["loginButton"] = "התחבר",
+            ["emptyFields"] = "נא למלא את כל השדות",
+            ["loginSuccess"] = "ההתחברות בוצעה בהצלחה!",
+            ["noAccount"] = "אין לך חשבון?",
+            ["signUp"] = "הרשמה",
+            ["settings"] = "הגדרות",
+            ["language"] = "שפה",
+            ["appearance"] = "תצוגה",
+            ["darkMode"] = "מצב כהה",
+            ["lightMode"] = "מצב בהיר",
+            ["systemMode"] = "לפי הגדרות Windows",
+            ["about"] = "אודות",
+            ["version"] = "גרסה",
+            ["aboutText"] = "אפליקציית אימות למחשב עם TCP מותאם אישית, C# ו-PostgreSQL. כספת הסיסמאות בפיתוח.",
+            ["restoreDefaults"] = "שחזור ברירות מחדל",
+            ["preferences"] = "העדפות",
+            ["techDetails"] = "WPF · Blazor Hybrid · .NET · TCP · PostgreSQL",
+            ["registerTitle"] = "צור את החשבון שלך",
+            ["registerDescription"] = "צור חשבון כדי להתחיל להגן על הסיסמאות שלך.",
+            ["email"] = "אימייל",
+            ["emailPlaceholder"] = "הכנס כתובת אימייל",
+            ["confirmPassword"] = "אימות סיסמה",
+            ["confirmPasswordPlaceholder"] = "הכנס שוב את הסיסמה",
+            ["createAccount"] = "צור חשבון",
+            ["alreadyHaveAccount"] = "כבר יש לך חשבון?",
+            ["logIn"] = "התחבר",
+            ["invalidLogin"] = "שם המשתמש או הסיסמה שגויים",
+            ["userAlreadyExists"] = "שם המשתמש או האימייל כבר קיימים",
+            ["passwordsNotMatch"] = "הסיסמאות אינן תואמות",
+            ["accountCreated"] = "החשבון נוצר בהצלחה",
+            ["forgotTitle"] = "שחזור החשבון",
+            ["forgotDescription"] = "הכנס כתובת אימייל לקבלת קוד לאיפוס הסיסמה.",
+            ["recoveryButton"] = "שלח קוד איפוס",
+            ["backToLogin"] = "חזרה להתחברות",
+            ["recoverySent"] = "אם האימייל רשום, יישלח אליו קוד.",
+            ["resetRequested"] = "אם האימייל רשום, יישלח אליו קוד.",
+            ["invalidEmail"] = "יש להזין כתובת אימייל תקינה.",
+            ["weakPassword"] = "יש לבחור סיסמה באורך 8 תווים לפחות.",
+            ["verificationTitle"] = "אימות אימייל",
+            ["verificationDescription"] = "הכנס את הקוד בן 6 הספרות שנשלח לאימייל.",
+            ["code"] = "קוד אימות",
+            ["codePlaceholder"] = "קוד בן 6 ספרות",
+            ["verifyEmail"] = "אמת אימייל",
+            ["resendCode"] = "שלח קוד מחדש",
+            ["verificationRequired"] = "שלחנו קוד אימות לכתובת האימייל שלך.",
+            ["emailVerified"] = "האימייל אומת! החשבון פעיל.",
+            ["invalidCode"] = "קוד האימות שגוי.",
+            ["codeExpired"] = "תוקף הקוד פג. יש לבקש קוד חדש.",
+            ["tooManyAttempts"] = "יותר מדי ניסיונות. יש לבקש קוד חדש.",
+            ["tooManyRequests"] = "יש להמתין לפני בקשת קוד נוסף.",
+            ["newPassword"] = "סיסמה חדשה",
+            ["confirmNewPassword"] = "אימות סיסמה חדשה",
+            ["verifyCode"] = "בדוק קוד",
+            ["codeValid"] = "הקוד תקין. בחר סיסמה חדשה.",
+            ["resetPassword"] = "קבע סיסמה חדשה",
+            ["passwordReset"] = "הסיסמה עודכנה. אפשר להתחבר.",
+            ["emailNotConfigured"] = "שליחת אימייל לא הוגדרה בשרת.",
+            ["emailSendFailed"] = "לא ניתן לשלוח את האימייל. נסה מאוחר יותר.",
+            ["serverError"] = "שגיאת שרת. נסה שוב.",
+            ["cannotConnect"] = "לא ניתן להתחבר לשרת TCP.",
+            ["pleaseWait"] = "נא להמתין…",
+            ["invalidUsername"] = "שם המשתמש חייב להכיל 3–64 תווים: אותיות באנגלית, ספרות, _, . או -.",
+        },
+        ["RU"] = new Dictionary<string, string>
+        {
+            ["mainTitle"] = "Твоя цифровая безопасность начинается здесь.",
+            ["mainDescription"] = "Храни пароли и управляй своими аккаунтами в одном месте.",
+            ["welcome"] = "С возвращением",
+            ["loginDescription"] = "Войди, чтобы открыть своё хранилище.",
+            ["username"] = "Имя пользователя",
+            ["usernamePlaceholder"] = "Введите имя пользователя",
+            ["password"] = "Пароль",
+            ["passwordPlaceholder"] = "Введите пароль",
+            ["show"] = "Показать",
+            ["hide"] = "Скрыть",
+            ["rememberMe"] = "Запомнить меня",
+            ["forgotPassword"] = "Забыли пароль?",
+            ["loginButton"] = "Войти",
+            ["emptyFields"] = "Заполни все поля",
+            ["loginSuccess"] = "Вход выполнен!",
+            ["noAccount"] = "Нет аккаунта?",
+            ["signUp"] = "Регистрация",
+            ["settings"] = "Настройки",
+            ["language"] = "Язык",
+            ["appearance"] = "Оформление",
+            ["darkMode"] = "Тёмная тема",
+            ["lightMode"] = "Светлая тема",
+            ["systemMode"] = "Тема Windows",
+            ["about"] = "О программе",
+            ["version"] = "Версия",
+            ["aboutText"] = "Приложение с собственным TCP-клиентом, C# и PostgreSQL. Хранилище паролей в разработке.",
+            ["restoreDefaults"] = "Сбросить настройки",
+            ["preferences"] = "Предпочтения",
+            ["techDetails"] = "WPF · Blazor Hybrid · .NET · TCP · PostgreSQL",
+            ["registerTitle"] = "Создай аккаунт",
+            ["registerDescription"] = "Зарегистрируйся, чтобы начать защищать свои пароли.",
+            ["email"] = "Электронная почта",
+            ["emailPlaceholder"] = "Введите email",
+            ["confirmPassword"] = "Повтори пароль",
+            ["confirmPasswordPlaceholder"] = "Введите пароль ещё раз",
+            ["createAccount"] = "Создать аккаунт",
+            ["alreadyHaveAccount"] = "Уже есть аккаунт?",
+            ["logIn"] = "Войти",
+            ["invalidLogin"] = "Неверное имя пользователя или пароль.",
+            ["userAlreadyExists"] = "Имя пользователя или email уже заняты.",
+            ["passwordsNotMatch"] = "Пароли не совпадают.",
+            ["accountCreated"] = "Аккаунт создан.",
+            ["forgotTitle"] = "Восстановление доступа",
+            ["forgotDescription"] = "Введите email, чтобы получить код сброса пароля.",
+            ["recoveryButton"] = "Отправить код",
+            ["backToLogin"] = "Вернуться ко входу",
+            ["recoverySent"] = "Если такой email зарегистрирован, код будет отправлен.",
+            ["resetRequested"] = "Если такой email зарегистрирован, код будет отправлен.",
+            ["invalidEmail"] = "Введите корректный email.",
+            ["weakPassword"] = "Пароль должен содержать не менее 8 символов.",
+            ["verificationTitle"] = "Подтверди почту",
+            ["verificationDescription"] = "Введите 6-значный код из письма.",
+            ["code"] = "Код подтверждения",
+            ["codePlaceholder"] = "Код из 6 цифр",
+            ["verifyEmail"] = "Подтвердить почту",
+            ["resendCode"] = "Отправить код снова",
+            ["verificationRequired"] = "Мы отправили код подтверждения на твою почту.",
+            ["emailVerified"] = "Почта подтверждена! Аккаунт активен.",
+            ["invalidCode"] = "Неверный код.",
+            ["codeExpired"] = "Код истёк. Запросите новый.",
+            ["tooManyAttempts"] = "Слишком много попыток. Запросите новый код.",
+            ["tooManyRequests"] = "Подождите перед повторным запросом.",
+            ["newPassword"] = "Новый пароль",
+            ["confirmNewPassword"] = "Повтори новый пароль",
+            ["verifyCode"] = "Проверить код",
+            ["codeValid"] = "Код верный. Придумай новый пароль.",
+            ["resetPassword"] = "Установить пароль",
+            ["passwordReset"] = "Пароль обновлён. Можно войти.",
+            ["emailNotConfigured"] = "Отправка писем не настроена на сервере.",
+            ["emailSendFailed"] = "Не удалось отправить письмо. Попробуйте позже.",
+            ["serverError"] = "Ошибка сервера. Попробуйте ещё раз.",
+            ["cannotConnect"] = "Нет соединения с TCP-сервером.",
+            ["pleaseWait"] = "Подождите…",
+            ["invalidUsername"] = "Имя пользователя: 3–64 символа, латинские буквы, цифры, _, . или -.",
+        },
+    };
+
+    public string GetText(string key) =>
+        Translations.TryGetValue(CurrentLanguage, out var language) && language.TryGetValue(key, out var value)
+            ? value
+            : (Translations["EN"].TryGetValue(key, out var fallback) ? fallback : key);
 
     public void ChangeLanguage(string language)
     {
+        preferences.UpdateLanguage(language);
         CurrentLanguage = language;
     }
 }

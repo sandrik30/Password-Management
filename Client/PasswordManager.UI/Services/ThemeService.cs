@@ -1,14 +1,21 @@
+using System;
+
 namespace PasswordManager.UI.Services;
 
 public sealed class ThemeService
 {
-    public string CurrentTheme { get; private set; } = "dark";
+    private readonly PreferencesStore preferences;
+    public string CurrentTheme { get; private set; }
+
+    public ThemeService(PreferencesStore preferences)
+    {
+        this.preferences = preferences;
+        CurrentTheme = preferences.Theme;
+    }
 
     public void SetTheme(string theme)
     {
-        if (theme != "dark" && theme != "light")
-            throw new ArgumentException("Unknown theme", nameof(theme));
-
+        preferences.UpdateTheme(theme);
         CurrentTheme = theme;
     }
 }

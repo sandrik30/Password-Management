@@ -1,20 +1,26 @@
-@inject PasswordManager.ClientCore.TcpClientService TcpClient
-@using PasswordManager.UI.Components
 @namespace PasswordManager.UI.Pages
 @using Microsoft.AspNetCore.Components.Web
 @page "/"
 
 @using System.Reflection
 @using PasswordManager.UI.Services
+@using PasswordManager.UI.Components
+@using System.Net.Mail
+@using PasswordManager.ClientCore
+@using System
+@using System.IO
+@using System.Linq
+@using System.Threading.Tasks
 
 @inject LanguageService LanguageService
+@inject TcpClientService TcpClient
 
 <div class="login-page @(LanguageService.CurrentLanguage == "HE" ? "hebrew" : "")">
 
     <section class="welcome-section">
 
         <div class="brand">
-            <div class="brand-logo">◈</div>
+            <div class="brand-logo"><BrandMark /></div>
             <span>Password Manager</span>
         </div>
 
@@ -36,222 +42,63 @@
 
 
 
+
         <div class="login-content">
-
+            <div class="pm-mobile-brand"><BrandMark /> Password Manager</div>
             <h2>@LanguageService.GetText("welcome")</h2>
-
             <p>@LanguageService.GetText("loginDescription")</p>
-
-
-            <label>@LanguageService.GetText("username")</label>
-
-            <input
-                type="text"
-                @bind="username"
-                placeholder="@LanguageService.GetText("usernamePlaceholder")" />
-
-
-            <label>@LanguageService.GetText("masterPassword")</label>
-
+            <label for="pm-user">@LanguageService.GetText("username")</label>
+            <input id="pm-user" type="text" autocomplete="username" @bind="username"
+                   placeholder="@LanguageService.GetText("usernamePlaceholder")" />
+            <label for="pm-login-pass">@LanguageService.GetText("password")</label>
             <div class="password-field">
-
-                <input
-                    type="@passwordInputType"
-                    @bind="password"
-                    placeholder="@LanguageService.GetText("passwordPlaceholder")" />
-
-                <button
-                    type="button"
-                    class="show-password-button"
-                    @onclick="TogglePassword">
-
-                    @GetPasswordButtonText()
-
+                <input id="pm-login-pass" type="@passwordInputType" autocomplete="current-password"
+                       @bind="password" placeholder="@LanguageService.GetText("passwordPlaceholder")" />
+                <button type="button" class="show-password-button" @onclick="TogglePassword">
+                    @LanguageService.GetText(passwordInputType == "password" ? "show" : "hide")
                 </button>
-
             </div>
-
-
             <div class="login-options">
-
-                <label>
-                    <input type="checkbox" />
-                    @LanguageService.GetText("rememberMe")
-                </label>
-
-                <a href="/forgot-password">
-                    @LanguageService.GetText("forgotPassword")
-                </a>
-
+                <label><input type="checkbox" disabled title="Remember Me will be implemented with session authentication" />@LanguageService.GetText("rememberMe")</label>
+                <a href="/forgot-password">@LanguageService.GetText("forgotPassword")</a>
             </div>
-
-
-            <button
-                class="login-button"
-                @onclick="HandleLogin">
-
-                @LanguageService.GetText("loginButton")
-
+            <button type="button" class="login-button" disabled="@busy" @onclick="HandleLogin">
+                @(busy ? LanguageService.GetText("pleaseWait") : LanguageService.GetText("loginButton"))
             </button>
-
-
-            <p class="login-message @messageClass">
-                @message
-            </p>
-
-
+            <p role="status" class="login-message @messageClass">@message</p>
             <div class="register-text">
-
-                @LanguageService.GetText("noAccount")
-
-                <a href="/register">
-                    @LanguageService.GetText("signUp")
-                </a>
-
+                @LanguageService.GetText("noAccount") <a href="/register">@LanguageService.GetText("signUp")</a>
             </div>
-
         </div>
 
     </section>
-
 </div>
 
 
-@code
-{
+@code {
     private string username = "";
     private string password = "";
-
+    private string passwordInputType = "password";
     private string message = "";
     private string messageClass = "";
+    private bool busy;
 
-    private string passwordInputType = "password";
+    private void TogglePassword() => passwordInputType = passwordInputType == "password" ? "text" : "password";
+    private void RefreshLanguage() { message = ""; messageClass = ""; }
 
-    private bool settingsOpen = false;
-    private bool languageMenuOpen = false;
-    private bool appearanceOpen = false;
-    private bool aboutOpen = false;
-
-
-    private string GetAppVersion()
-    {
-        Version? version = Assembly.GetEntryAssembly()?.GetName().Version;
-
-        if (version == null)
-        {
-            return "Unknown";
-        }
-
-        return $"{version.Major}.{version.Minor}.{version.Build}";
-    }
-
-
-    private string GetPasswordButtonText()
-    {
-        if (passwordInputType == "password")
-        {
-            return LanguageService.GetText("show");
-        }
-        else
-        {
-            return LanguageService.GetText("hide");
-        }
-    }
-    // UI-only stage: authentication is added through TCP in the next stage.
-   // UI-only stage: authentication will be connected through TCP later.
     private async Task HandleLogin()
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password))
-        {
-            message = LanguageService.GetText("emptyFields");
-            messageClass = "error-message";
-            return;
-        }
+        { message = LanguageService.GetText("emptyFields"); messageClass = "error-message"; return; }
+        busy = true;
         try
         {
-            string result = await TcpClient.LoginAsync(username, password);
-            message = result switch
-            {
-                "loginSuccess" => LanguageService.CurrentLanguage == "HE" ? "Ч”ЧЄЧ—Ч‘ЧЁЧЄ Ч‘Ч”Ч¦ЧњЧ—Ч”!" : "Login successful!",
-                "invalidLogin" => LanguageService.CurrentLanguage == "HE" ? "Ч©Чќ ЧћЧ©ЧЄЧћЧ© ЧђЧ• ЧЎЧ™ЧЎЧћЧ” Ч©Ч’Ч•Ч™Ч™Чќ" : "Incorrect username or password.",
-                "emptyFields" => LanguageService.GetText("emptyFields"),
-                _ => LanguageService.CurrentLanguage == "HE" ? "Ч©Ч’Ч™ЧђЧЄ Ч©ЧЁЧЄ: " + result : "Server error: " + result
-            };
+            string result = await TcpClient.LoginAsync(username.Trim(), password);
+            message = LanguageService.GetText(result is "loginSuccess" or "invalidLogin" or "emptyFields" ? result : "serverError");
             messageClass = result == "loginSuccess" ? "success-message" : "error-message";
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException)
-        {
-            message = LanguageService.CurrentLanguage == "HE" ? "ЧњЧђ Ч Ч™ЧЄЧџ ЧњЧ”ЧЄЧ—Ч‘ЧЁ ЧњЧ©ЧЁЧЄ" : "Cannot connect to TCP server.";
-            messageClass = "error-message";
-        }
-    }
-
-    private void TogglePassword()
-    {
-        if (passwordInputType == "password")
-        {
-            passwordInputType = "text";
-        }
-        else
-        {
-            passwordInputType = "password";
-        }
-    }
-
-
-    private void ToggleSettings()
-    {
-        settingsOpen = !settingsOpen;
-
-        if (settingsOpen == false)
-        {
-            languageMenuOpen = false;
-            appearanceOpen = false;
-            aboutOpen = false;
-        }
-    }
-
-
-    private void ToggleLanguageMenu()
-    {
-        languageMenuOpen = !languageMenuOpen;
-
-        appearanceOpen = false;
-        aboutOpen = false;
-    }
-
-
-    private void ToggleAppearance()
-    {
-        appearanceOpen = !appearanceOpen;
-
-        languageMenuOpen = false;
-        aboutOpen = false;
-    }
-
-
-    private void ToggleAbout()
-    {
-        aboutOpen = !aboutOpen;
-
-        languageMenuOpen = false;
-        appearanceOpen = false;
-    }
-
-
-    private void ChangeLanguage(string language)
-    {
-        LanguageService.ChangeLanguage(language);
-
-        languageMenuOpen = false;
-
-        message = "";
-        messageClass = "";
-    }
-
-    private void RefreshLanguage()
-    {
-        message = "";
-        messageClass = "";
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        { message = LanguageService.GetText("cannotConnect"); messageClass = "error-message"; }
+        finally { busy = false; }
     }
 }
