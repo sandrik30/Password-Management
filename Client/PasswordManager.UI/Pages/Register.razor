@@ -1,19 +1,25 @@
-@inject PasswordManager.ClientCore.TcpClientService TcpClient
-@using PasswordManager.UI.Components
 @namespace PasswordManager.UI.Pages
 @using Microsoft.AspNetCore.Components.Web
 @page "/register"
 
 @using System.Reflection
 @using PasswordManager.UI.Services
+@using PasswordManager.UI.Components
+@using System.Net.Mail
+@using PasswordManager.ClientCore
+@using System
+@using System.IO
+@using System.Linq
+@using System.Threading.Tasks
 
 @inject LanguageService LanguageService
+@inject TcpClientService TcpClient
 <div class="register-page @(LanguageService.CurrentLanguage == "HE" ? "hebrew" : "")">
 
     <section class="welcome-section">
 
         <div class="brand">
-            <div class="brand-logo">◈</div>
+            <div class="brand-logo"><BrandMark /></div>
             <span>Password Manager</span>
         </div>
 
@@ -32,283 +38,133 @@
 
 
 
+
         <div class="register-content">
-
-            <h2>@LanguageService.GetText("registerTitle")</h2>
-
-            <p>@LanguageService.GetText("registerDescription")</p>
-
-
-            <label>@LanguageService.GetText("username")</label>
-
-            <input
-                type="text"
-                @bind="username"
-                placeholder="@LanguageService.GetText("usernamePlaceholder")" />
-
-
-            <label>@LanguageService.GetText("email")</label>
-
-            <input
-                type="email"
-                @bind="email"
-                placeholder="@LanguageService.GetText("emailPlaceholder")" />
-
-
-            <label>@LanguageService.GetText("masterPassword")</label>
-
-            <div class="password-field">
-
-                <input
-                    type="@passwordInputType"
-                    @bind="password"
-                    placeholder="@LanguageService.GetText("passwordPlaceholder")" />
-
-                <button
-                    type="button"
-                    class="show-password-button"
-                    @onclick="TogglePassword">
-
-                    @GetPasswordButtonText()
-
+            <div class="pm-mobile-brand"><BrandMark /> Password Manager</div>
+            @if (!awaitingVerification)
+            {
+                <h2>@LanguageService.GetText("registerTitle")</h2>
+                <p>@LanguageService.GetText("registerDescription")</p>
+                <label for="pm-reg-name">@LanguageService.GetText("username")</label>
+                <input id="pm-reg-name" type="text" autocomplete="username" @bind="username"
+                       placeholder="@LanguageService.GetText("usernamePlaceholder")" />
+                <label for="pm-reg-email">@LanguageService.GetText("email")</label>
+                <input id="pm-reg-email" type="email" autocomplete="email" @bind="email"
+                       placeholder="@LanguageService.GetText("emailPlaceholder")" />
+                <label for="pm-reg-password">@LanguageService.GetText("password")</label>
+                <div class="password-field">
+                    <input id="pm-reg-password" type="@passwordInputType" autocomplete="new-password"
+                           @bind="password" placeholder="@LanguageService.GetText("passwordPlaceholder")" />
+                    <button type="button" class="show-password-button" @onclick="TogglePassword">
+                        @LanguageService.GetText(passwordInputType == "password" ? "show" : "hide")
+                    </button>
+                </div>
+                <label for="pm-reg-confirm">@LanguageService.GetText("confirmPassword")</label>
+                <div class="password-field">
+                    <input id="pm-reg-confirm" type="@confirmPasswordInputType" autocomplete="new-password"
+                           @bind="confirmPassword" placeholder="@LanguageService.GetText("confirmPasswordPlaceholder")" />
+                    <button type="button" class="show-password-button" @onclick="ToggleConfirmPassword">
+                        @LanguageService.GetText(confirmPasswordInputType == "password" ? "show" : "hide")
+                    </button>
+                </div>
+                <button type="button" class="register-button" disabled="@busy" @onclick="CreateAccount">
+                    @(busy ? LanguageService.GetText("pleaseWait") : LanguageService.GetText("createAccount"))
                 </button>
-
-            </div>
-
-
-            <label>@LanguageService.GetText("confirmPassword")</label>
-
-            <div class="password-field">
-
-                <input
-                    type="@confirmPasswordInputType"
-                    @bind="confirmPassword"
-                    placeholder="@LanguageService.GetText("confirmPasswordPlaceholder")" />
-
-                <button
-                    type="button"
-                    class="show-password-button"
-                    @onclick="ToggleConfirmPassword">
-
-                    @GetConfirmPasswordButtonText()
-
+            }
+            else
+            {
+                <h2>@LanguageService.GetText("verificationTitle")</h2>
+                <p>@LanguageService.GetText("verificationDescription")</p>
+                <p class="pm-email-hint" dir="ltr">@email</p>
+                <label for="pm-ver-code">@LanguageService.GetText("code")</label>
+                <input id="pm-ver-code" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code"
+                       @bind="verificationCode" placeholder="@LanguageService.GetText("codePlaceholder")" />
+                <button type="button" class="register-button" disabled="@busy" @onclick="VerifyEmail">
+                    @(busy ? LanguageService.GetText("pleaseWait") : LanguageService.GetText("verifyEmail"))
                 </button>
-
-            </div>
-
-
-            <button
-                class="register-button"
-                @onclick="CreateAccount">
-
-                @LanguageService.GetText("createAccount")
-
-            </button>
-
-
-            <p class="register-message @messageClass">
-                @message
-            </p>
-
-
+                <button type="button" class="pm-secondary-action" disabled="@busy" @onclick="ResendCode">
+                    @LanguageService.GetText("resendCode")
+                </button>
+            }
+            <p role="status" class="register-message @messageClass">@message</p>
             <div class="login-text">
-
-                @LanguageService.GetText("alreadyHaveAccount")
-
-                <a href="/">
-                    @LanguageService.GetText("logIn")
-                </a>
-
+                @LanguageService.GetText("alreadyHaveAccount") <a href="/">@LanguageService.GetText("logIn")</a>
             </div>
-
         </div>
 
     </section>
-
 </div>
 
 
-@code
-{
-    private string username = "";
+@code {
+    private string username = "", email = "", password = "", confirmPassword = "", verificationCode = "";
+    private string passwordInputType = "password", confirmPasswordInputType = "password";
+    private string message = "", messageClass = "";
+    private bool busy, awaitingVerification;
 
-    private string email = "";
+    private void RefreshLanguage() { message = ""; messageClass = ""; }
+    private void TogglePassword() => passwordInputType = passwordInputType == "password" ? "text" : "password";
+    private void ToggleConfirmPassword() => confirmPasswordInputType = confirmPasswordInputType == "password" ? "text" : "password";
 
-    private string password = "";
-
-    private string confirmPassword = "";
-
-    private string passwordInputType = "password";
-
-    private string confirmPasswordInputType = "password";
-
-    private string message = "";
-
-    private string messageClass = "";
-
-    private bool settingsOpen = false;
-
-    private bool languageMenuOpen = false;
-
-    private bool appearanceOpen = false;
-
-    private bool aboutOpen = false;
-
-
-    private string GetAppVersion()
+    private void ShowResult(string result, bool success = false)
     {
-        Version? version =
-            Assembly.GetEntryAssembly()?.GetName().Version;
-
-        if (version == null)
-        {
-            return "Unknown";
-        }
-
-        return $"{version.Major}.{version.Minor}.{version.Build}";
+        message = LanguageService.GetText(result);
+        messageClass = success ? "success-message" : "error-message";
     }
-
-
-    private string GetPasswordButtonText()
+    private bool ValidateEmail()
     {
-        if (passwordInputType == "password")
-        {
-            return LanguageService.GetText("show");
-        }
-        else
-        {
-            return LanguageService.GetText("hide");
-        }
+        string value = email.Trim();
+        return MailAddress.TryCreate(value, out var address) &&
+               string.Equals(address.Address, value, StringComparison.OrdinalIgnoreCase) &&
+               value.Length <= 254;
     }
-
-
-    private string GetConfirmPasswordButtonText()
-    {
-        if (confirmPasswordInputType == "password")
-        {
-            return LanguageService.GetText("show");
-        }
-        else
-        {
-            return LanguageService.GetText("hide");
-        }
-    }
-
-
-    private void TogglePassword()
-    {
-        if (passwordInputType == "password")
-        {
-            passwordInputType = "text";
-        }
-        else
-        {
-            passwordInputType = "password";
-        }
-    }
-
-
-    private void ToggleConfirmPassword()
-    {
-        if (confirmPasswordInputType == "password")
-        {
-            confirmPasswordInputType = "text";
-        }
-        else
-        {
-            confirmPasswordInputType = "password";
-        }
-    }
-
-
-    // UI-only: do not send registration data until TCP is connected.
     private async Task CreateAccount()
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(email) ||
             string.IsNullOrWhiteSpace(password) || string.IsNullOrWhiteSpace(confirmPassword))
-        {
-            message = LanguageService.GetText("emptyFields");
-            messageClass = "error-message";
-            return;
-        }
-        if (password != confirmPassword)
-        {
-            message = LanguageService.GetText("passwordsNotMatch");
-            messageClass = "error-message";
-            return;
-        }
+        { ShowResult("emptyFields"); return; }
+        if (!ValidateEmail()) { ShowResult("invalidEmail"); return; }
+        if (password != confirmPassword) { ShowResult("passwordsNotMatch"); return; }
+        if (password.Length < 8) { ShowResult("weakPassword"); return; }
+        if (!System.Text.RegularExpressions.Regex.IsMatch(username.Trim(), @"^[a-zA-Z0-9_.-]{3,64}$"))
+        { ShowResult("invalidUsername"); return; }
+        busy = true;
         try
         {
-            string result = await TcpClient.RegisterAsync(username, email, password);
-            message = result switch
-            {
-                "accountCreated" => LanguageService.CurrentLanguage == "HE" ? "Ч”Ч—Ч©Ч‘Ч•Чџ Ч Ч•Ч¦ЧЁ Ч‘Ч”Ч¦ЧњЧ—Ч”!" : "Account created successfully!",
-                "userAlreadyExists" => LanguageService.CurrentLanguage == "HE" ? "Ч©Чќ Ч”ЧћЧ©ЧЄЧћЧ© ЧђЧ• Ч”ЧђЧ™ЧћЧ™Ч™Чњ Ч›Ч‘ЧЁ Ч§Ч™Ч™ЧћЧ™Чќ" : "Username or email already exists.",
-                "emptyFields" => LanguageService.GetText("emptyFields"),
-                _ => LanguageService.CurrentLanguage == "HE" ? "Ч©Ч’Ч™ЧђЧЄ Ч©ЧЁЧЄ: " + result : "Server error: " + result
-            };
-            messageClass = result == "accountCreated" ? "success-message" : "error-message";
+            string result = await TcpClient.RegisterAsync(username.Trim(), email.Trim(), password);
+            awaitingVerification = result == "verificationRequired";
+            ShowResult(result, awaitingVerification);
+            if (awaitingVerification) { password = ""; confirmPassword = ""; }
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        { ShowResult("cannotConnect"); }
+        finally { busy = false; }
+    }
+    private async Task VerifyEmail()
+    {
+        if (verificationCode.Length != 6 || !verificationCode.All(char.IsDigit))
+        { ShowResult("invalidCode"); return; }
+        busy = true;
+        try
         {
-            message = LanguageService.CurrentLanguage == "HE" ? "ЧњЧђ Ч Ч™ЧЄЧџ ЧњЧ”ЧЄЧ—Ч‘ЧЁ ЧњЧ©ЧЁЧЄ" : "Cannot connect to TCP server.";
-            messageClass = "error-message";
+            string result = await TcpClient.VerifyEmailAsync(email.Trim(), verificationCode);
+            ShowResult(result, result == "emailVerified");
+            if (result == "emailVerified") { awaitingVerification = false; verificationCode = ""; }
         }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        { ShowResult("cannotConnect"); }
+        finally { busy = false; }
     }
-
-    private void ToggleSettings()
+    private async Task ResendCode()
     {
-        settingsOpen = !settingsOpen;
-
-        if (settingsOpen == false)
+        busy = true;
+        try
         {
-            languageMenuOpen = false;
-            appearanceOpen = false;
-            aboutOpen = false;
+            string result = await TcpClient.ResendVerificationAsync(email.Trim());
+            ShowResult(result, result == "verificationRequired");
         }
-    }
-
-
-    private void ToggleLanguageMenu()
-    {
-        languageMenuOpen = !languageMenuOpen;
-
-        appearanceOpen = false;
-        aboutOpen = false;
-    }
-
-
-    private void ToggleAppearance()
-    {
-        appearanceOpen = !appearanceOpen;
-
-        languageMenuOpen = false;
-        aboutOpen = false;
-    }
-
-
-    private void ToggleAbout()
-    {
-        aboutOpen = !aboutOpen;
-
-        languageMenuOpen = false;
-        appearanceOpen = false;
-    }
-
-
-    private void ChangeLanguage(string language)
-    {
-        LanguageService.ChangeLanguage(language);
-
-        languageMenuOpen = false;
-
-        message = "";
-        messageClass = "";
-    }
-
-    private void RefreshLanguage()
-    {
-        message = "";
-        messageClass = "";
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        { ShowResult("cannotConnect"); }
+        finally { busy = false; }
     }
 }

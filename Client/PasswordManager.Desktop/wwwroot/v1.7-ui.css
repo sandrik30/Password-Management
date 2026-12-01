@@ -1,0 +1,47 @@
+/* v1.7.0 — shared responsive/layout and icon improvements. */
+html, body, button, input { font-family: Arial, Helvetica, sans-serif; }
+html, body { min-width: 0; }
+:where(.login-page,.register-page,.forgot-page) { min-width: 0; }
+:where(.login-section,.register-section,.forgot-section) { min-width: 0; }
+:where(.login-content,.register-content,.forgot-content) { min-width: 0; max-width: min(100%, 500px) !important; }
+:where(.login-content,.register-content,.forgot-content) input { max-width: 100%; }
+:where(.welcome-section) { min-width: 0; padding-left:clamp(28px,4.1vw,70px)!important; padding-right:clamp(28px,4.1vw,70px)!important; }
+:where(.welcome-content) h1 { font-size:clamp(32px,4.4vw,70px)!important; overflow-wrap:break-word; }
+.pm-brand-mark { width: 29px; height: 29px; display:block; color:#9cc8ff; }
+.brand-logo .pm-brand-mark { width: 29px; height: 29px; }
+.recovery-icon .pm-brand-mark { width: 37px; height: 37px; }
+.pm-settings-gear { width:23px; height:23px; display:block; transform:rotate(0); transition:transform .28s ease; }
+.pm-settings-gear.open { transform:rotate(90deg); }
+.settings-panel { max-height: min(74vh, 520px); overflow-y:auto; z-index: 200 !important; }
+.pm-reset { margin-top: 6px; border-top:1px solid rgba(144,168,208,.19)!important; }
+.pm-mobile-brand { display:none; align-items:center; gap:9px; font-weight:700; font-size:16px; margin-bottom:22px; }
+.pm-mobile-brand .pm-brand-mark { width:27px; height:27px; }
+.pm-secondary-action { display:block; width:100%; background:transparent; border:1px solid rgba(113,159,225,.34); border-radius:9px; color:#85b8ff; font-size:14px; cursor:pointer; margin-top:10px; padding:11px; }
+.pm-secondary-action:hover { background:rgba(96,165,250,.12); }
+.pm-secondary-action:disabled { opacity:.55; cursor:not-allowed; }
+.pm-email-hint { font-size:13px; overflow-wrap:anywhere; opacity:.8; text-align:center; }
+.settings-button:focus-visible,.pm-secondary-action:focus-visible,.language-item:focus-visible,.theme-choice:focus-visible { outline:2px solid #60a5fa!important;outline-offset:3px; }
+html[data-theme="light"] :is(.brand-logo,.recovery-icon) {background:#e0ebfa!important;border:1px solid #93b9ed!important;color:#346dbb!important;box-shadow:0 5px 18px rgba(63,103,161,.08)!important;}
+html[data-theme="light"] .pm-brand-mark { color:#346dbb; }
+html[data-theme="light"] .pm-secondary-action { color:#346dbb; border-color:#b5cbea; }
+html[data-theme="light"] .pm-mobile-brand {color:#21314a;}
+html[data-theme="light"] :is(.welcome-section){background-color:#e7edf6!important;}
+html[data-theme="light"] :is(.login-section,.register-section,.forgot-section){background:#f2f5f9!important;}
+@media (max-width:1000px) {
+  :is(.login-page,.register-page,.forgot-page) { display:block!important; min-height:100vh!important; }
+  :is(.login-page,.register-page,.forgot-page) > .welcome-section { display:none!important; }
+  :is(.login-section,.register-section,.forgot-section) { width:100%!important; min-height:100vh!important; border:0!important; padding:76px 22px 34px!important; display:flex!important; justify-content:center!important; align-items:center!important; box-sizing:border-box; }
+  :is(.login-content,.register-content,.forgot-content) { margin:0 auto!important; width:min(440px,100%)!important; max-width:100%!important; }
+  .pm-mobile-brand {display:flex!important;}
+  .settings-area { top:16px!important; right:20px!important; left:auto!important; }
+  .settings-panel { max-width:calc(100vw - 36px); }
+}
+@media (max-width:420px){
+  :is(.login-section,.register-section,.forgot-section){ padding-left:15px!important;padding-right:15px!important; }
+  .settings-panel {width:min(290px,calc(100vw - 28px))!important;}
+}
+@media (max-height:620px){
+  :is(.login-section,.register-section,.forgot-section){ align-items:flex-start!important; }
+  .settings-panel {max-height:calc(100vh - 75px);}
+}
+@media (prefers-reduced-motion:reduce){.pm-settings-gear{transition:none!important;}}

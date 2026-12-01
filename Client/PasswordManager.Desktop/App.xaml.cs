@@ -14,6 +14,7 @@ public partial class App : Application
         var services = new ServiceCollection();
         services.AddWpfBlazorWebView();
         services.AddSingleton<PasswordManager.ClientCore.TcpClientService>();
+        services.AddSingleton<PreferencesStore>();
         services.AddSingleton<LanguageService>();
         services.AddSingleton<ThemeService>();
         Services = services.BuildServiceProvider();
