@@ -136,7 +136,7 @@
             ShowResult(result, awaitingVerification);
             if (awaitingVerification) { password = ""; confirmPassword = ""; }
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException or System.Security.Authentication.AuthenticationException or InvalidOperationException)
         { ShowResult("cannotConnect"); }
         finally { busy = false; }
     }
@@ -151,7 +151,7 @@
             ShowResult(result, result == "emailVerified");
             if (result == "emailVerified") { awaitingVerification = false; verificationCode = ""; }
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException or System.Security.Authentication.AuthenticationException or InvalidOperationException)
         { ShowResult("cannotConnect"); }
         finally { busy = false; }
     }
@@ -163,7 +163,7 @@
             string result = await TcpClient.ResendVerificationAsync(email.Trim());
             ShowResult(result, result == "verificationRequired");
         }
-        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException)
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or IOException or OperationCanceledException or TimeoutException or System.Security.Authentication.AuthenticationException or InvalidOperationException)
         { ShowResult("cannotConnect"); }
         finally { busy = false; }
     }
