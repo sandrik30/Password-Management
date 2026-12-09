@@ -45,3 +45,27 @@ html[data-theme="light"] :is(.login-section,.register-section,.forgot-section){b
   .settings-panel {max-height:calc(100vh - 75px);}
 }
 @media (prefers-reduced-motion:reduce){.pm-settings-gear{transition:none!important;}}
+
+
+/* v1.9.0: Chrome/WebView2 autofill must not turn Username white in dark mode. */
+html:not([data-theme="light"]) .login-page #pm-user:-webkit-autofill,
+html:not([data-theme="light"]) .login-page #pm-user:-webkit-autofill:hover,
+html:not([data-theme="light"]) .login-page #pm-user:-webkit-autofill:focus,
+html:not([data-theme="light"]) .login-page #pm-user:autofill {
+  -webkit-box-shadow:0 0 0 1000px #171E2E inset!important;
+  box-shadow:0 0 0 1000px #171E2E inset!important;
+  -webkit-text-fill-color:#E2E8F0!important;
+  caret-color:#E2E8F0!important;
+  border-color:#344664!important;
+}
+html[data-theme="light"] .login-page #pm-user:-webkit-autofill,
+html[data-theme="light"] .login-page #pm-user:-webkit-autofill:hover,
+html[data-theme="light"] .login-page #pm-user:-webkit-autofill:focus,
+html[data-theme="light"] .login-page #pm-user:autofill {
+  -webkit-box-shadow:0 0 0 1000px #ffffff inset!important;
+  box-shadow:0 0 0 1000px #ffffff inset!important;
+  -webkit-text-fill-color:#18263b!important;
+  caret-color:#18263b!important;
+}
+/* Prevent the default Windows password-reveal icon overlapping our Show button. */
+.login-page #pm-login-pass::-ms-reveal {display:none;}

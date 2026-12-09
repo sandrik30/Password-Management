@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -18,7 +19,9 @@ public sealed class TcpClientService
 {
     private const int Port = 5000;
     private string? sessionToken; // In-memory only: no plaintext tokens in settings.json.
+    private string? currentUsername; // Device unlock must never cross user accounts.
     public bool HasSession => !string.IsNullOrEmpty(sessionToken);
+    public string CurrentUsername => HasSession ? currentUsername ?? string.Empty : string.Empty;
 
     public async Task<string> LoginAsync(string username, string password)
     {
@@ -28,9 +31,11 @@ public sealed class TcpClientService
             string token = result.Substring("loginSuccess|".Length);
             if (!IsValidToken(token)) return "serverError";
             sessionToken = token;
+            currentUsername = username.Trim().ToLowerInvariant();
             return "loginSuccess"; // UI and console keep the v1.7 response format.
         }
         sessionToken = null;
+        currentUsername = null;
         return result;
     }
 
@@ -52,7 +57,7 @@ public sealed class TcpClientService
     public async Task<string> ResetPasswordAsync(string email, string code, string newPassword)
     {
         string result = await SendAsync(new TcpRequest("RESET_PASSWORD", "", email, newPassword, code));
-        if (result == "passwordReset") sessionToken = null;
+        if (result == "passwordReset") { sessionToken = null; currentUsername = null; }
         return result;
     }
 
@@ -60,7 +65,7 @@ public sealed class TcpClientService
     {
         if (!HasSession) return "sessionExpired";
         string result = await SendAsync(new TcpRequest("VALIDATE_SESSION", "", "", "", "", sessionToken!));
-        if (result != "sessionValid") sessionToken = null;
+        if (result != "sessionValid") { sessionToken = null; currentUsername = null; }
         return result;
     }
 
@@ -68,8 +73,74 @@ public sealed class TcpClientService
     {
         string? token = sessionToken;
         sessionToken = null; // Clear immediately, even if network is unreachable.
+        currentUsername = null;
         if (string.IsNullOrEmpty(token)) return "loggedOut";
         return await SendAsync(new TcpRequest("LOGOUT", "", "", "", "", token));
+    }
+
+    // All vault operations require the 30-minute authenticated session from v1.8.0.
+    // The master password, recovery key and data key are NEVER included in TcpRequest.
+    private async Task<string> VaultSendAsync(string command, string itemId = "", string payload = "", int offset = 0)
+    {
+        if (!HasSession) throw new UnauthorizedAccessException("Please sign in.");
+        string reply = await SendAsync(new TcpRequest(command, "", "", "", "", sessionToken!, itemId, payload, offset));
+        if (reply == "sessionExpired")
+        {
+            sessionToken = null;
+            currentUsername = null;
+            throw new UnauthorizedAccessException("Session expired. Please sign in again.");
+        }
+        return reply;
+    }
+
+    public async Task<VaultProfile?> GetVaultProfileAsync()
+    {
+        string reply = await VaultSendAsync("VAULT_PROFILE");
+        if (reply == "vaultNotSetup") return null;
+        if (!reply.StartsWith("vaultProfile|", StringComparison.Ordinal))
+            throw new IOException("Could not load vault profile: " + reply);
+        return JsonSerializer.Deserialize<VaultProfile>(reply["vaultProfile|".Length..])
+            ?? throw new IOException("Invalid vault profile.");
+    }
+
+    public async Task SetupVaultAsync(VaultProfile profile)
+    {
+        string reply = await VaultSendAsync("VAULT_SETUP", payload: JsonSerializer.Serialize(profile));
+        if (reply != "vaultSetup") throw new IOException("Vault setup failed: " + reply);
+    }
+
+    public async Task UpdateMasterAsync(VaultMasterUpdate update)
+    {
+        string reply = await VaultSendAsync("VAULT_UPDATE_MASTER", payload: JsonSerializer.Serialize(update));
+        if (reply != "vaultMasterUpdated") throw new IOException("Cannot update master: " + reply);
+    }
+
+    public async Task<List<VaultRecord>> GetVaultEntriesAsync()
+    {
+        var entries = new List<VaultRecord>();
+        for (int offset = 0; offset <= 10000; offset += 50)
+        {
+            string reply = await VaultSendAsync("VAULT_LIST", offset: offset);
+            if (!reply.StartsWith("vaultItems|", StringComparison.Ordinal))
+                throw new IOException("Cannot list vault entries: " + reply);
+            var page = JsonSerializer.Deserialize<List<VaultRecord>>(reply["vaultItems|".Length..])
+                ?? throw new IOException("Invalid vault list.");
+            entries.AddRange(page);
+            if (page.Count < 50) return entries;
+        }
+        throw new IOException("Vault pagination limit exceeded.");
+    }
+
+    public async Task SaveVaultEntryAsync(Guid id, string encryptedBlob)
+    {
+        string reply = await VaultSendAsync("VAULT_PUT", id.ToString(), encryptedBlob);
+        if (reply != "vaultSaved") throw new IOException("Cannot save vault entry: " + reply);
+    }
+
+    public async Task DeleteVaultEntryAsync(Guid id)
+    {
+        string reply = await VaultSendAsync("VAULT_DELETE", id.ToString());
+        if (reply != "vaultDeleted") throw new IOException("Cannot delete vault entry: " + reply);
     }
 
     private static bool IsValidToken(string token)
@@ -141,4 +212,5 @@ public sealed class TcpClientService
 
 public sealed record TcpRequest(
     string Command, string Username, string Email, string Password,
-    string Code = "", string SessionToken = "");
+    string Code = "", string SessionToken = "", string ItemId = "",
+    string Payload = "", int Offset = 0);

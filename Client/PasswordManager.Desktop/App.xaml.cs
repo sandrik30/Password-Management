@@ -17,6 +17,7 @@ public partial class App : Application
         services.AddSingleton<PreferencesStore>();
         services.AddSingleton<LanguageService>();
         services.AddSingleton<ThemeService>();
+        services.AddSingleton<ITrustedVaultUnlock, WindowsHelloVaultUnlock>();
         Services = services.BuildServiceProvider();
     }
 }
