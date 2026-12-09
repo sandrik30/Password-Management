@@ -1,0 +1,804 @@
+@namespace PasswordManager.UI.Components
+@implements IAsyncDisposable
+@using PasswordManager.ClientCore
+@using PasswordManager.UI.Services
+@using Microsoft.AspNetCore.Components
+@using Microsoft.AspNetCore.Components.Web
+@using Microsoft.JSInterop
+@using System
+@using System.IO
+@using System.Linq
+@using System.Collections.Generic
+@using System.Security.Cryptography
+@using System.Threading
+@using System.Threading.Tasks
+@inject TcpClientService TcpClient
+@inject LanguageService LanguageService
+@inject IJSRuntime JS
+@inject ITrustedVaultUnlock DeviceUnlock
+
+<div class="pm-vault" dir="@(LanguageService.CurrentLanguage == "HE" ? "rtl" : "ltr")"
+     @onmousedown="Touch" @onkeydown="Touch" @ontouchstart="Touch">
+    <aside class="pm-vault-side">
+        <div class="pm-vault-identity"><BrandMark /><div><strong>Password Manager</strong><small>SECURE VAULT · v1.9.0</small></div></div>
+        <div class="pm-side-label">@T("vaultWorkspace")</div>
+        <div class="pm-side-nav"><span class="pm-nav-icon">▦</span> @T("vaultTitle") <span class="pm-nav-current"></span></div>
+        <div class="pm-side-explain"><span>✧</span> @T("uxSideHelp")</div>
+        <div class="pm-vault-side-footer"><div class="pm-safe-dot">● &nbsp; @T("vaultClientEncrypted")</div>
+            <button class="pm-vault-btn muted wide" type="button" @onclick="Logout">@T("logout") ↗</button>
+        </div>
+    </aside>
+    <main class="pm-vault-main">
+        <header class="pm-vault-top"><div><span class="pm-eyebrow">PASSWORD MANAGER <span class="pm-breadcrumb">/</span> @T("vaultTitle")</span><h1>@(stage == "setup" || stage == "recoveryDisplay" ? T("uxSetupHeading") : editing ? (entryId == Guid.Empty ? T("vaultAdd") : T("vaultEdit")) : T("vaultTitle"))</h1></div>
+            <div class="pm-vault-top-actions"><SettingsMenu OnLanguageChanged="RefreshLanguage" />
+                @if (stage == "open") { <button class="pm-vault-btn muted" @onclick="Lock">🔒 @T("vaultLock")</button> }
+            </div>
+        </header>
+        @if (!string.IsNullOrEmpty(message)) { <div role="status" class="pm-vault-alert @(error ? "bad" : "good")">@message</div> }
+        @if (busy && stage == "loading")
+        { <div class="pm-vault-card">@T("pleaseWait")</div> }
+        else if (stage == "needLogin")
+        { <section class="pm-vault-card pm-narrow"><h2>@T("sessionExpired")</h2>
+              <button class="pm-vault-btn primary wide" @onclick="Logout">@T("logout")</button></section> }
+        else if (stage == "setup")
+        {
+            <div class="pm-setup-progress"><span class="active">1 <small>@T("uxStepPassword")</small></span><i></i><span>2 <small>@T("uxStepRecovery")</small></span><i></i><span>3 <small>@T("uxStepReady")</small></span></div>
+            <section class="pm-vault-card pm-narrow pm-onboarding">
+                <div class="pm-vault-icon">✧</div><div class="pm-overline">01 / 03 · SECURITY SETUP</div><h2>@T("vaultCreate")</h2><p>@T("vaultMasterExplain")</p>
+                <div class="pm-info-strip"><strong>ⓘ &nbsp; @T("uxRememberTitle")</strong><span>@T("uxRememberText")</span></div>
+                <label>@T("vaultMaster")</label><input type="password" autocomplete="new-password" maxlength="256" @bind="newMaster" @bind:event="oninput" />
+                <div class="pm-pass-meter"><div class="@(newMaster.Length >= 15 ? "ok" : "")" style="width:@(Math.Min(100, newMaster.Length * 100 / 15))%"></div></div>
+                <p class="pm-vault-hint">@T("vaultMin15")</p>
+                <label>@T("vaultConfirm")</label><input type="password" autocomplete="new-password" maxlength="256" @bind="confirmMaster" @bind:event="oninput" />
+                <div class="pm-setup-notice">🛡 &nbsp; @T("uxNoEmailReset")</div>
+                @if (breachUnavailable) {
+                    <label class="pm-check"><input type="checkbox" @bind="allowOfflineBreach" /> @T("vaultOfflineProceed")</label>
+                }
+                <button class="pm-vault-btn primary wide" disabled="@busy" @onclick="CreateVault">@T("uxNextRecovery") &nbsp; →</button>
+            </section>
+        }
+        else if (stage == "recoveryDisplay")
+        {
+            <div class="pm-setup-progress"><span class="done">✓ <small>@T("uxStepPassword")</small></span><i></i><span class="active">2 <small>@T("uxStepRecovery")</small></span><i></i><span>3 <small>@T("uxStepReady")</small></span></div>
+            <section class="pm-vault-card pm-narrow pm-onboarding">
+                <div class="pm-vault-icon">⚿</div><div class="pm-overline">02 / 03 · BACKUP ACCESS</div><h2>@T("vaultRecoveryTitle")</h2>
+                <div class="pm-info-strip warning"><strong>⚠ &nbsp; @T("uxRecoveryCritical")</strong><span>@T("vaultRecoveryWarn")</span></div>
+                <div class="pm-secret-label">@T("vaultRecoveryKey")</div>
+                <div class="pm-recovery-value">@generatedRecovery</div>
+                <button class="pm-vault-btn muted wide pm-recovery-copy-btn" type="button" @onclick="CopyRecovery"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg> @T("vaultCopyRecovery")</button>
+                <p class="pm-vault-hint">@T("uxRecoveryOffline")</p>
+                <label>@T("uxRecoveryProofLabel")</label>
+                <input type="text" inputmode="text" maxlength="8" autocomplete="off" spellcheck="false" @bind="recoveryProof" @bind:event="oninput" />
+                <label class="pm-check"><input type="checkbox" @bind="savedRecovery" /> @T("vaultSavedRecovery")</label>
+                <button class="pm-vault-btn primary wide" disabled="@(busy || !savedRecovery || !RecoveryProofValid)" @onclick="CompleteSetup">@T("vaultContinue") &nbsp; →</button>
+            </section>
+        }
+        else if (stage == "locked")
+        {
+            <section class="pm-vault-card pm-narrow pm-onboarding">
+                <div class="pm-vault-icon">🔐</div><div class="pm-overline">ENCRYPTED · PRIVATE · YOURS</div>
+                <h2>@T("vaultUnlock")</h2><p>@T("vaultUnlockDesc")</p>
+                @if (helloAvailable && hasDeviceUnlock && !recoveryMode)
+                {
+                    <div class="pm-hello-hero"><span class="pm-hello-glyph">◎</span><strong>@T("uxHelloUnlock")</strong><small>@T("uxHelloSub")</small></div>
+                    <button class="pm-vault-btn primary wide" disabled="@busy" @onclick="UnlockWithWindowsHello">@T("uxHelloUnlock") &nbsp; →</button>
+                    <div class="pm-or"><span>@T("uxOrPassword")</span></div>
+                }
+                @if (!recoveryMode)
+                {
+                    <label>@T("vaultMaster")</label><input type="password" autocomplete="off" @bind="unlockText" />
+                    <button class="pm-vault-btn @(hasDeviceUnlock && helloAvailable ? "muted" : "primary") wide" disabled="@busy" @onclick="UnlockMaster">@T("vaultUnlockButton")</button>
+                    <button class="pm-vault-link" @onclick="SwitchRecovery">@T("vaultUseRecovery")</button>
+                }
+                else
+                {
+                    <div class="pm-info-strip warning"><strong>@T("uxRecoveryCritical")</strong><span>@T("uxRecoveryUnlockHint")</span></div>
+                    <label>@T("vaultRecoveryKey")</label><input type="password" autocomplete="off" @bind="unlockText" />
+                    <button class="pm-vault-btn primary wide" disabled="@busy" @onclick="UnlockRecovery">@T("vaultUnlockButton")</button>
+                    <button class="pm-vault-link" @onclick="SwitchRecovery">@T("vaultUseMaster")</button>
+                }
+            </section>
+        }
+        else if (stage == "open")
+        {
+            @if (requiresNewMaster)
+            {
+                <section class="pm-vault-card pm-narrow">
+                    <h2>@T("vaultSetNewMaster")</h2><p>@T("vaultRecoveryRewrap")</p>
+                    <label>@T("vaultMaster")</label><input type="password" maxlength="256" autocomplete="new-password" @bind="newMaster" />
+                    <label>@T("vaultConfirm")</label><input type="password" maxlength="256" autocomplete="new-password" @bind="confirmMaster" />
+                    @if (breachUnavailable) {
+                        <label class="pm-check"><input type="checkbox" @bind="allowOfflineBreach" /> @T("vaultOfflineProceed")</label>
+                    }
+                    <button class="pm-vault-btn primary wide" disabled="@busy" @onclick="ReplaceMaster">@T("vaultSaveMaster")</button>
+                </section>
+            }
+            else
+            {
+                @if (editing)
+                {
+                    <section class="pm-vault-wizard" aria-label="@(entryId == Guid.Empty ? T("vaultAdd") : T("vaultEdit"))">
+                        @if (choosingCategory)
+                        {
+                            <div class="pm-wizard-heading">
+                                <div class="pm-wizard-step">01 / 02 · @T("vaultStepCategory")</div>
+                                <h2>@T("vaultPickCategoryTitle")</h2>
+                                <p>@T("vaultPickCategoryIntro")</p>
+                            </div>
+                            <div class="pm-wizard-category-grid">
+                                @foreach (string category in DefaultCategories)
+                                {
+                                    <button type="button" class="pm-wizard-category" @key="category"
+                                            @onclick="() => ChooseWizardCategory(category)">
+                                        <span class="pm-wizard-category-icon" aria-hidden="true">@CategoryIcon(category)</span>
+                                        <span class="pm-wizard-category-text"><strong>@CategoryLabel(category)</strong><small>@CategoryDescription(category)</small></span>
+                                        <span class="pm-wizard-category-next" aria-hidden="true">↗</span>
+                                    </button>
+                                }
+                            </div>
+                            <div class="pm-wizard-bottom"><span>🔒 @T("vaultWizardPrivacy")</span>
+                                <button type="button" class="pm-vault-btn muted" @onclick="CancelEdit">@T("vaultCancel")</button>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="pm-wizard-form-header">
+                                <div><div class="pm-wizard-step">02 / 02 · @T("vaultStepDetails")</div>
+                                    <h2><span aria-hidden="true">@CategoryIcon(editCategory)</span> @CategoryLabel(editCategory)</h2>
+                                    <p>@T("vaultDetailsIntro")</p></div>
+                                <button type="button" class="pm-wizard-back" @onclick="BackToCategorySelection">← @T("vaultChangeCategory")</button>
+                            </div>
+                            <div class="pm-wizard-form">
+                                <div class="pm-edit-grid">
+                                    <div class="pm-form-field">
+                                        <label for="pm-vault-title">@TitleLabel()</label>
+                                        <input id="pm-vault-title" maxlength="160" autocomplete="off" @bind="editTitle" @bind:event="oninput" />
+                                    </div>
+                                    <div class="pm-form-field">
+                                        <label for="pm-vault-login">@LoginLabel()</label>
+                                        <input id="pm-vault-login" maxlength="180" autocomplete="off" @bind="editLogin" @bind:event="oninput" />
+                                    </div>
+                                    @if (ShowNickname)
+                                    {
+                                        <div class="pm-form-field">
+                                            <label for="pm-vault-nickname">@NicknameLabel() <span class="pm-optional">(@T("vaultOptional"))</span></label>
+                                            <input id="pm-vault-nickname" maxlength="120" autocomplete="off" @bind="editNickname" @bind:event="oninput" />
+                                        </div>
+                                    }
+                                    <div class="pm-form-field">
+                                        <label for="pm-vault-password">@T("vaultPassword")</label>
+                                        <div class="pm-wizard-password-input">
+                                            <input id="pm-vault-password" type="@(showEditorPassword ? "text" : "password")"
+                                                   maxlength="256" autocomplete="off" @bind="editPassword" @bind:event="oninput" />
+                                            <button type="button" class="pm-wizard-reveal" @onclick="ToggleEditorPassword"
+                                                    aria-label="@(showEditorPassword ? T("hide") : T("show"))">@(showEditorPassword ? T("hide") : T("show"))</button>
+                                        </div>
+                                    </div>
+                                    @if (ShowWebsite)
+                                    {
+                                        <div class="pm-form-field">
+                                            <label for="pm-vault-website">@T("vaultWebsite") <span class="pm-optional">(@T("vaultOptional"))</span></label>
+                                            <input id="pm-vault-website" maxlength="255" autocomplete="off" @bind="editWebsite" @bind:event="oninput" />
+                                        </div>
+                                    }
+                                    @if (editCategory == "Other")
+                                    {
+                                        <div class="pm-form-field">
+                                            <label for="pm-vault-custom-category">@T("vaultCustomCategory") <span class="pm-optional">(@T("vaultOptional"))</span></label>
+                                            <input id="pm-vault-custom-category" maxlength="64" autocomplete="off" @bind="customCategory" @bind:event="oninput" />
+                                        </div>
+                                    }
+                                    <div class="pm-form-field pm-span">
+                                        <label for="pm-vault-notes">@T("vaultNotes") <span class="pm-optional">(@T("vaultOptional"))</span></label>
+                                        <textarea id="pm-vault-notes" maxlength="1200" @bind="editNotes" @bind:event="oninput"></textarea>
+                                    </div>
+                                </div>
+                                @if (editExtraFields.Count > 0)
+                                {
+                                    <section class="pm-wizard-extra-fields" aria-label="@T("vaultExtraFields")">
+                                        <h3>@T("vaultExtraFields")</h3>
+                                        @foreach (var extra in editExtraFields)
+                                        {
+                                            <div class="pm-wizard-extra-field" @key="extra">
+                                                <div class="pm-form-field">
+                                                    <label>@T("vaultExtraName")</label>
+                                                    <input maxlength="64" autocomplete="off" @bind="extra.Label" @bind:event="oninput" />
+                                                </div>
+                                                <div class="pm-form-field">
+                                                    <label>@T("vaultExtraValue")</label>
+                                                    <input maxlength="400" autocomplete="off" @bind="extra.Value" @bind:event="oninput" />
+                                                </div>
+                                                <button type="button" class="pm-wizard-remove-field" title="@T("vaultRemoveField")"
+                                                        @onclick="() => RemoveExtraField(extra)">✕</button>
+                                            </div>
+                                        }
+                                    </section>
+                                }
+                                @if (editExtraFields.Count < 6)
+                                {
+                                    <button type="button" class="pm-wizard-add-field" @onclick="AddExtraField">＋ @T("vaultAddField")</button>
+                                }
+                                <div class="pm-wizard-form-footer">
+                                    <span class="pm-wizard-encrypted">🔒 @T("vaultWizardPrivacy")</span>
+                                    <div class="pm-wizard-footer-buttons">
+                                        <button type="button" class="pm-vault-btn muted" @onclick="CancelEdit">@T("vaultCancel")</button>
+                                        <button type="button" class="pm-vault-btn primary" disabled="@busy" @onclick="SaveEntry">@T("vaultSave") &nbsp; →</button>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </section>
+                }
+                else
+                {
+                <section class="pm-vault-hero"><div class="pm-hero-copy"><span class="pm-eyebrow">✦ &nbsp; @T("uxHeroEyebrow")</span><h2>@T("uxHeroTitle")</h2><p>@T("uxHeroSubtitle")</p><button class="pm-vault-btn primary" @onclick="NewEntry">+ &nbsp; @T("vaultAdd")</button></div><div class="pm-hero-art"><span class="pm-hero-ring">◈</span><small>AES · 256 · GCM</small></div></section>
+                <div class="pm-vault-overview"><div class="pm-overview-card"><span>@T("vaultSavedItems")</span><strong>@entries.Count</strong><small>@T("vaultEntriesSecured")</small></div>
+                    <div class="pm-overview-card accent"><span>@T("vaultStatus")</span><strong>● @T("vaultUnlocked")</strong><small>@T("vaultClientEncrypted")</small></div>
+                    <div class="pm-overview-card"><span>@T("uxDeviceProtection")</span><strong class="pm-device-state">@(hasDeviceUnlock ? T("uxHelloEnabled") : T("uxManualUnlock"))</strong><small>@T("uxDevicePrivacy")</small></div></div>
+                @if (helloAvailable)
+                {
+                    <section class="pm-device-banner"><div class="pm-device-banner-icon">◎</div><div><strong>@(hasDeviceUnlock ? T("uxHelloEnabled") : T("uxHelloOfferTitle"))</strong><p>@(hasDeviceUnlock ? T("uxHelloEnabledDetail") : T("uxHelloOfferDetail"))</p></div>
+                        @if (hasDeviceUnlock)
+                        { <button class="pm-vault-btn muted" disabled="@busy" @onclick="DisableWindowsHello">@T("uxHelloDisable")</button> }
+                        else
+                        { <button class="pm-vault-btn primary" disabled="@busy" @onclick="EnableWindowsHello">@T("uxHelloEnable")</button> }
+                    </section>
+                }
+                else
+                { <div class="pm-support-note">ⓘ &nbsp; @T("uxHelloUnavailable")</div> }
+                <div class="pm-vault-tools"><div class="pm-vault-search"><span>⌕</span><input aria-label="@T("vaultSearch")" placeholder="@T("vaultSearch")" @bind="search" @bind:event="oninput" /></div>
+                    <button class="pm-vault-btn primary" @onclick="NewEntry">+ @T("vaultAdd")</button></div>
+                @if (CategoryNames.Count > 0)
+                {
+                    <div class="pm-cat-tabs">
+                        <button class="@(activeCategory == "" ? "selected" : "")" @onclick="() => SetCategory(string.Empty)">@T("vaultAll")</button>
+                        @foreach (string category in CategoryNames)
+                        { <button class="@(activeCategory == category ? "selected" : "")" @onclick="() => SetCategory(category)">@CategoryLabel(category)</button> }
+                    </div>
+                }
+                <div class="pm-vault-list">
+                    @if (FilteredEntries.Count == 0) { <div class="pm-vault-empty">✧<p>@T("vaultEmpty")</p></div> }
+                    @foreach (var item in FilteredEntries)
+                    {
+                        <article class="pm-vault-entry" @key="item.Id">
+                            <div class="pm-entry-symbol">@Initial(item.Title)</div>
+                            <div class="pm-entry-body"><strong>@item.Title</strong><span>@item.Login @if (!string.IsNullOrWhiteSpace(item.Category)) { <em> · @CategoryLabel(item.Category)</em> }</span>
+                                @if (!string.IsNullOrWhiteSpace(item.Nickname)) { <small>@(item.Category == "Social" ? T("vaultNicknameSocial") : T("vaultNicknameGames")): @item.Nickname</small> }
+                                <small>@(revealed.Contains(item.Id) ? item.Password : "••••••••••••")</small></div>
+                            <div class="pm-entry-actions">
+                                <button type="button" title="@(revealed.Contains(item.Id) ? T("hide") : T("vaultShow"))"
+                                        aria-label="@(revealed.Contains(item.Id) ? T("hide") : T("vaultShow"))"
+                                        @onclick="() => ToggleReveal(item.Id)">
+                                    @if (revealed.Contains(item.Id))
+                                    {
+                                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3l18 18M10.6 5.3A10.5 10.5 0 0 1 12 5.2c5.3 0 9.3 6.8 9.3 6.8a18 18 0 0 1-3.1 3.9M6.2 6.4C3.9 8.2 2.7 12 2.7 12S6.7 18.8 12 18.8a9 9 0 0 0 3.2-.6M9.9 10a3 3 0 0 0 4.1 4.1" /></svg>
+                                    }
+                                    else
+                                    {
+                                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3" /></svg>
+                                    }
+                                </button>
+                                <button type="button" title="@T("vaultCopy")" aria-label="@T("vaultCopy")"
+                                        @onclick="() => CopyPassword(item)">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+                                </button>
+                                <button type="button" title="@T("vaultEdit")" aria-label="@T("vaultEdit")"
+                                        @onclick="() => EditEntry(item)">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 20h9"/><path d="M16.4 4.6a2 2 0 0 1 2.8 2.8L9.4 17.2 5 18l.8-4.4Z"/><path d="m14.4 6.6 2.8 2.8"/></svg>
+                                </button>
+                                @if (pendingDelete == item.Id)
+                                {
+                                    <button type="button" class="danger confirm" title="@T("vaultConfirmDelete")"
+                                            aria-label="@T("vaultConfirmDelete")" @onclick="() => DeleteEntry(item.Id)">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4.5 4.5L19 7"/></svg>
+                                    </button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="danger" title="@T("vaultDelete")"
+                                            aria-label="@T("vaultDelete")" @onclick="() => MarkDelete(item.Id)">
+                                        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h16M10 11v6M14 11v6M6.5 7l.8 13h9.4l.8-13M9 7V4h6v3"/></svg>
+                                    </button>
+                                }
+                            </div>
+                        </article>
+                    }
+                </div>
+                }
+            }
+        }
+        <footer class="pm-vault-bottom">AES-256-GCM · PBKDF2-SHA256 · Custom TCP + TLS · PostgreSQL &nbsp;·&nbsp; v1.9.0</footer>
+    </main>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnLogout { get; set; }
+    private VaultProfile? profile;
+    private byte[]? dataKey;
+    private List<VaultItem> entries = new();
+    private string stage = "loading", message = "", newMaster = "", confirmMaster = "", unlockText = "";
+    private string generatedRecovery = "", recoveryProof = "", search = "", activeCategory = "";
+    private bool busy = true, error, savedRecovery, recoveryMode, requiresNewMaster, breachUnavailable, allowOfflineBreach;
+    private bool helloAvailable, hasDeviceUnlock;
+    private NewVault? pendingNewVault;
+    private bool RecoveryProofValid => recoveryProof.Trim().Length == 8 && generatedRecovery.EndsWith(recoveryProof.Trim(), StringComparison.OrdinalIgnoreCase);
+    private bool editing, choosingCategory, showEditorPassword;
+    private Guid entryId, pendingDelete;
+    private string editTitle = "", editLogin = "", editPassword = "", editWebsite = "", editCategory = "", editNotes = "", customCategory = "", editNickname = "";
+    private List<VaultExtraField> editExtraFields = new();
+    private static readonly string[] DefaultCategories = { "Games", "Work", "Social", "Finance", "Shopping", "Email", "Personal", "Websites", "Other" };
+    private string CategoryLabel(string category) => category switch
+    {
+        "Games" => T("vaultCatGames"), "Work" => T("vaultCatWork"),
+        "Social" => T("vaultCatSocial"), "Finance" => T("vaultCatFinance"),
+        "Shopping" => T("vaultCatShopping"), "Email" => T("vaultCatEmail"),
+        "Websites" => T("vaultCatWebsites"), "Personal" => T("vaultCatPersonal"),
+        "Other" => T("vaultCatOther"), _ => category
+    };
+    private static string CategoryIcon(string category) => category switch
+    {
+        "Games" => "🎮", "Work" => "💼", "Social" => "💬", "Finance" => "💳",
+        "Shopping" => "🛍️", "Email" => "✉️", "Websites" => "🌐",
+        "Personal" => "👤", _ => "✦"
+    };
+    private string CategoryDescription(string category) => category switch
+    {
+        "Games" => T("vaultCatDescGames"), "Work" => T("vaultCatDescWork"),
+        "Social" => T("vaultCatDescSocial"), "Finance" => T("vaultCatDescFinance"),
+        "Shopping" => T("vaultCatDescShopping"), "Email" => T("vaultCatDescEmail"),
+        "Websites" => T("vaultCatDescWebsites"), "Personal" => T("vaultCatDescPersonal"),
+        _ => T("vaultCatDescOther")
+    };
+    private bool ShowNickname => editCategory is "Games" or "Social";
+    private bool ShowWebsite => editCategory is "Work" or "Finance" or "Shopping" or "Email" or "Websites" or "Other";
+    private string TitleLabel() => editCategory switch
+    {
+        "Games" => T("vaultTitleGames"), "Work" => T("vaultTitleWork"),
+        "Social" => T("vaultTitleSocial"), "Finance" => T("vaultTitleFinance"),
+        "Shopping" => T("vaultTitleShopping"), "Email" => T("vaultTitleEmail"),
+        "Websites" => T("vaultTitleWebsites"), _ => T("vaultSite")
+    };
+    private string LoginLabel() => editCategory switch
+    {
+        "Games" => T("vaultLoginGames"), "Work" => T("vaultLoginWork"),
+        "Social" => T("vaultLoginSocial"), "Finance" => T("vaultLoginFinance"),
+        "Email" => T("vaultLoginEmail"), _ => T("vaultLogin")
+    };
+    private string NicknameLabel() => editCategory == "Games" ? T("vaultNicknameGames") : T("vaultNicknameSocial");
+    private void ChooseWizardCategory(string category)
+    {
+        editCategory = category;
+        choosingCategory = false;
+        message = "";
+    }
+    private void BackToCategorySelection() { choosingCategory = true; message = ""; showEditorPassword = false; }
+    private void ToggleEditorPassword() => showEditorPassword = !showEditorPassword;
+    private void AddExtraField() { if (editExtraFields.Count < 6) editExtraFields.Add(new VaultExtraField()); }
+    private void RemoveExtraField(VaultExtraField field) => editExtraFields.Remove(field);
+    private readonly HashSet<Guid> revealed = new();
+    private DateTime lastTouch = DateTime.UtcNow;
+    private CancellationTokenSource? autoLock;
+    private string T(string key) => LanguageService.GetText(key);
+    private void RefreshLanguage() => StateHasChanged();
+    private void Touch() => lastTouch = DateTime.UtcNow;
+    private static string Initial(string title) => string.IsNullOrWhiteSpace(title) ? "•" : title[..1].ToUpperInvariant();
+    private List<string> CategoryNames => entries.Select(e => e.Category).Where(x => !string.IsNullOrWhiteSpace(x))
+        .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+    private void SetCategory(string category) => activeCategory = category;
+    private List<VaultItem> FilteredEntries => entries.Where(e =>
+        (string.IsNullOrEmpty(activeCategory) || string.Equals(e.Category, activeCategory, StringComparison.OrdinalIgnoreCase)) &&
+        (string.IsNullOrWhiteSpace(search) ||
+        new[] { e.Title, e.Login, e.Nickname, e.Website, e.Category }.Any(x => (x ?? "").Contains(search, StringComparison.OrdinalIgnoreCase))))
+        .OrderBy(e => e.Title, StringComparer.OrdinalIgnoreCase).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            profile = await TcpClient.GetVaultProfileAsync();
+            stage = profile is null ? "setup" : "locked";
+            helloAvailable = await DeviceUnlock.IsAvailableAsync();
+            await RefreshDeviceUnlock();
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex, fatal: true); }
+        finally { busy = false; }
+    }
+    private static bool IsExpected(Exception ex) => ex is IOException or UnauthorizedAccessException or
+        System.Net.Sockets.SocketException or OperationCanceledException or TimeoutException or
+        System.Security.Authentication.AuthenticationException or InvalidOperationException or
+        System.Text.Json.JsonException or CryptographicException or FormatException or ArgumentException or JSException;
+    private void Fail(Exception ex, bool fatal = false)
+    {
+        error = true;
+        message = ex is UnauthorizedAccessException ? T("sessionExpired") : ex is CryptographicException or FormatException
+            ? T("vaultWrongKey") : T("vaultError") + " (" + ex.GetType().Name + ")";
+        if (fatal) { Lock(); stage = "needLogin"; }
+    }
+    private async Task CreateVault()
+    {
+        if (newMaster != confirmMaster || !VaultCrypto.IsAcceptableMaster(newMaster))
+        { error = true; message = T("vaultMasterInvalid"); return; }
+        busy = true; message = "";
+        try
+        {
+            bool? breached = await PasswordBreachCheck.IsBreachedAsync(newMaster);
+            if (breached == true) { error = true; message = T("vaultBreached"); return; }
+            if (breached is null && !allowOfflineBreach) {
+                error = true; breachUnavailable = true; message = T("vaultBreachUnavailable"); return;
+            }
+            // Do NOT save a new profile remotely until the user confirms their recovery key.
+            // Closing the app during setup must never create an inaccessible half-finished vault.
+            pendingNewVault = VaultCrypto.Create(newMaster);
+            generatedRecovery = pendingNewVault.RecoveryKey;
+            newMaster = confirmMaster = ""; stage = "recoveryDisplay"; error = false;
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task CompleteSetup()
+    {
+        if (!savedRecovery || !RecoveryProofValid || pendingNewVault is null) return;
+        busy = true; message = "";
+        try
+        {
+            await TcpClient.SetupVaultAsync(pendingNewVault.Profile);
+            profile = pendingNewVault.Profile;
+            dataKey = pendingNewVault.DataKey;
+            pendingNewVault = null;
+            generatedRecovery = recoveryProof = "";
+            await OpenVault();
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task UnlockMaster()
+    {
+        if (profile is null) return;
+        busy = true; message = "";
+        try { dataKey = VaultCrypto.UnlockWithMaster(profile, unlockText); unlockText = ""; await OpenVault(); }
+        catch (Exception ex) when (IsExpected(ex)) { unlockText = ""; Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task UnlockRecovery()
+    {
+        if (profile is null) return;
+        busy = true; message = "";
+        try { dataKey = VaultCrypto.UnlockWithRecovery(profile, unlockText); unlockText = "";
+            stage = "open"; requiresNewMaster = true; Touch(); BeginAutoLock(); }
+        catch (Exception ex) when (IsExpected(ex)) { unlockText = ""; Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task ReplaceMaster()
+    {
+        if (dataKey is null || newMaster != confirmMaster || !VaultCrypto.IsAcceptableMaster(newMaster))
+        { error = true; message = T("vaultMasterInvalid"); return; }
+        busy = true; message = "";
+        try
+        {
+            bool? breached = await PasswordBreachCheck.IsBreachedAsync(newMaster);
+            if (breached == true) { error = true; message = T("vaultBreached"); return; }
+            if (breached is null && !allowOfflineBreach) {
+                error = true; breachUnavailable = true; message = T("vaultBreachUnavailable"); return;
+            }
+            var update = VaultCrypto.ChangeMaster(dataKey, newMaster);
+            await TcpClient.UpdateMasterAsync(update);
+            profile = (profile ?? throw new InvalidOperationException()) with { Salt = update.Salt, MasterEnvelope = update.MasterEnvelope };
+            newMaster = confirmMaster = ""; requiresNewMaster = false; await OpenVault();
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task OpenVault()
+    {
+        if (dataKey is null) return;
+        try
+        {
+            var encrypted = await TcpClient.GetVaultEntriesAsync();
+            var clear = new List<VaultItem>();
+            foreach (var row in encrypted) clear.Add(VaultCrypto.DecryptEntry(row, dataKey));
+            entries = clear; stage = "open"; message = ""; error = false;
+            await RefreshDeviceUnlock();
+            Touch(); BeginAutoLock();
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Lock(); Fail(ex); }
+    }
+    private void BeginAutoLock()
+    {
+        autoLock?.Cancel(); autoLock?.Dispose();
+        autoLock = new CancellationTokenSource();
+        _ = AutoLockLoop(autoLock.Token);
+    }
+    private async Task AutoLockLoop(CancellationToken token)
+    {
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), token);
+                if (dataKey is not null && DateTime.UtcNow - lastTouch >= TimeSpan.FromMinutes(5))
+                    await InvokeAsync(() => { Lock(); message = T("vaultAutoLocked"); StateHasChanged(); });
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+    private void Lock()
+    {
+        if (dataKey is not null) { CryptographicOperations.ZeroMemory(dataKey); dataKey = null; }
+        if (pendingNewVault is not null) { CryptographicOperations.ZeroMemory(pendingNewVault.DataKey); pendingNewVault = null; }
+        autoLock?.Cancel(); autoLock?.Dispose(); autoLock = null;
+        entries.Clear(); revealed.Clear(); search = activeCategory = ""; unlockText = "";
+        generatedRecovery = recoveryProof = ""; newMaster = confirmMaster = ""; requiresNewMaster = false; breachUnavailable = allowOfflineBreach = savedRecovery = false;
+        editing = false; ClearEditor();
+        stage = profile is null ? "setup" : "locked";
+    }
+    private async Task RefreshDeviceUnlock()
+    {
+        hasDeviceUnlock = helloAvailable && profile is not null &&
+            !string.IsNullOrEmpty(TcpClient.CurrentUsername) &&
+            await DeviceUnlock.HasKeyAsync(TcpClient.CurrentUsername, profile.RecoveryEnvelope);
+    }
+    private async Task EnableWindowsHello()
+    {
+        if (dataKey is null || profile is null || string.IsNullOrEmpty(TcpClient.CurrentUsername)) return;
+        busy = true; message = "";
+        try
+        {
+            bool enabled = await DeviceUnlock.EnrollAsync(TcpClient.CurrentUsername, profile.RecoveryEnvelope, dataKey);
+            await RefreshDeviceUnlock();
+            error = !enabled; message = T(enabled ? "uxHelloEnabledDetail" : "uxHelloFailed");
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task UnlockWithWindowsHello()
+    {
+        if (profile is null || !hasDeviceUnlock || string.IsNullOrEmpty(TcpClient.CurrentUsername)) return;
+        busy = true; message = "";
+        try
+        {
+            var key = await DeviceUnlock.UnlockAsync(TcpClient.CurrentUsername, profile.RecoveryEnvelope);
+            if (key is null) { error = true; message = T("uxHelloFailed"); return; }
+            dataKey = key;
+            await OpenVault();
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private async Task DisableWindowsHello()
+    {
+        if (profile is null || string.IsNullOrEmpty(TcpClient.CurrentUsername)) return;
+        busy = true;
+        try
+        {
+            await DeviceUnlock.RemoveAsync(TcpClient.CurrentUsername);
+            await RefreshDeviceUnlock();
+            error = false; message = T("uxHelloDisabled");
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private void SwitchRecovery() { recoveryMode = !recoveryMode; unlockText = ""; message = ""; }
+    private async Task Logout()
+    {
+        Lock();
+        try { await TcpClient.LogoutAsync(); }
+        catch (Exception ex) when (IsExpected(ex)) { /* Already cleared local session. */ }
+        await OnLogout.InvokeAsync();
+    }
+    private async Task NewEntry()
+    {
+        ClearEditor(); editing = true; choosingCategory = true; message = "";
+        await ScrollToTop();
+    }
+    private async Task EditEntry(VaultItem item)
+    {
+        entryId = item.Id; editTitle = item.Title; editLogin = item.Login;
+        editPassword = item.Password; editWebsite = item.Website; editNickname = item.Nickname ?? "";
+        editExtraFields = (item.ExtraFields ?? new()).Select(x => new VaultExtraField { Label = x.Label, Value = x.Value }).Take(6).ToList();
+        if (DefaultCategories.Contains(item.Category, StringComparer.OrdinalIgnoreCase))
+        { editCategory = DefaultCategories.First(x => x.Equals(item.Category, StringComparison.OrdinalIgnoreCase)); customCategory = ""; }
+        else { editCategory = "Other"; customCategory = item.Category; }
+        editNotes = item.Notes; editing = true; choosingCategory = false; showEditorPassword = false; message = "";
+        await ScrollToTop();
+    }
+    private async Task ScrollToTop()
+    {
+        try { await JS.InvokeVoidAsync("window.scrollTo", 0, 0); }
+        catch (JSException) { /* Scrolling is a visual enhancement, not required to save a vault entry. */ }
+    }
+    private void ClearEditor()
+    {
+        entryId = Guid.Empty; editTitle = editLogin = editPassword = editWebsite = editCategory = editNotes = customCategory = editNickname = "";
+        editExtraFields.Clear(); choosingCategory = false; showEditorPassword = false;
+        pendingDelete = Guid.Empty;
+    }
+    private void CancelEdit() { editing = false; ClearEditor(); }
+    private async Task SaveEntry()
+    {
+        if (dataKey is null || string.IsNullOrWhiteSpace(editCategory) || string.IsNullOrWhiteSpace(editTitle) || string.IsNullOrWhiteSpace(editPassword))
+        { error = true; message = T("vaultRequired"); return; }
+        if (editExtraFields.Any(x => string.IsNullOrWhiteSpace(x.Label) != string.IsNullOrWhiteSpace(x.Value)))
+        { error = true; message = T("vaultExtraIncomplete"); return; }
+        busy = true; message = "";
+        try
+        {
+            var item = new VaultItem { Id = entryId == Guid.Empty ? Guid.NewGuid() : entryId,
+                Title = editTitle.Trim(), Login = editLogin, Password = editPassword,
+                Website = editWebsite,
+                Nickname = editNickname,
+                ExtraFields = editExtraFields.Where(x => !string.IsNullOrWhiteSpace(x.Label))
+                    .Select(x => new VaultExtraField { Label = x.Label.Trim(), Value = x.Value }).ToList(),
+                Category = editCategory == "Other" && !string.IsNullOrWhiteSpace(customCategory)
+                    ? customCategory.Trim() : editCategory,
+                Notes = editNotes };
+            string blob = VaultCrypto.EncryptEntry(item, dataKey);
+            await TcpClient.SaveVaultEntryAsync(item.Id, blob);
+            entries.RemoveAll(e => e.Id == item.Id); entries.Add(item);
+            CancelEdit(); error = false; message = T("vaultSaved");
+        }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { busy = false; }
+    }
+    private void MarkDelete(Guid id) => pendingDelete = id;
+    private async Task DeleteEntry(Guid id)
+    {
+        if (pendingDelete != id || dataKey is null) return;
+        busy = true;
+        try { await TcpClient.DeleteVaultEntryAsync(id); entries.RemoveAll(e => e.Id == id);
+            revealed.Remove(id); error = false; message = T("vaultDeleted"); }
+        catch (Exception ex) when (IsExpected(ex)) { Fail(ex); }
+        finally { pendingDelete = Guid.Empty; busy = false; }
+    }
+    private void ToggleReveal(Guid id) { if (!revealed.Add(id)) revealed.Remove(id); }
+    private async Task CopyPassword(VaultItem item)
+    {
+        try { await JS.InvokeVoidAsync("navigator.clipboard.writeText", item.Password);
+            error = false; message = T("vaultCopied"); }
+        catch (JSException) { error = true; message = T("vaultClipboardError"); }
+    }
+    private async Task CopyRecovery()
+    {
+        try { await JS.InvokeVoidAsync("navigator.clipboard.writeText", generatedRecovery); }
+        catch (JSException) { error = true; message = T("vaultClipboardError"); }
+    }
+    public ValueTask DisposeAsync() { Lock(); return ValueTask.CompletedTask; }
+}
+
+<style>
+.pm-vault { --vm-bg:#0b1120; --vm-side:#101a2a; --vm-card:#151f31; --vm-border:#293952; --vm-text:#ebf4ff; --vm-sub:#94aac6; --vm-accent:#69a8fa; display:flex;min-height:100vh;width:100%;background:var(--vm-bg);color:var(--vm-text);font-family:Arial,Helvetica,sans-serif;box-sizing:border-box; }
+.pm-vault *{box-sizing:border-box}.pm-vault-side{width:238px;flex:0 0 238px;background:var(--vm-side);border-inline-end:1px solid var(--vm-border);padding:28px 18px;display:flex;flex-direction:column;gap:35px}
+.pm-vault-identity{display:flex;gap:11px;align-items:center;font-size:15px}.pm-vault-identity .pm-brand-mark{width:32px;height:32px}.pm-vault-identity small{display:block;color:var(--vm-sub);font-size:9px;letter-spacing:1.2px;margin-top:6px}
+.pm-side-label{color:var(--vm-sub);font-size:10px;letter-spacing:1.8px;font-weight:800}.pm-side-nav{border-radius:11px;background:#233955;border:1px solid #35527c;padding:14px;font-weight:700;color:#d5e7ff;font-size:14px}
+.pm-vault-side-footer{margin-top:auto;display:flex;flex-direction:column;gap:20px}.pm-safe-dot{color:#64d9bb;font-size:12px}.pm-vault-main{max-width:1200px;width:100%;margin:0 auto;padding:36px clamp(20px,4vw,62px) 24px;min-width:0}
+.pm-vault-top{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:28px}.pm-vault-top h1{font-size:clamp(27px,3vw,36px);margin:8px 0 0;letter-spacing:-.8px}.pm-eyebrow{color:var(--vm-accent);font-size:10px;letter-spacing:2px;font-weight:800}.pm-vault-top-actions{display:flex;align-items:center;gap:12px;position:relative}.pm-vault-top-actions .settings-area{position:relative!important;right:auto!important;top:auto!important;left:auto!important}.pm-vault-top-actions .settings-panel{top:48px!important;right:0!important;z-index:300}
+.pm-vault-card{background:var(--vm-card);border:1px solid var(--vm-border);border-radius:16px;padding:28px;box-shadow:0 12px 35px rgba(0,0,0,.11)}.pm-narrow{max-width:520px;margin:5vh auto}.pm-narrow h2{font-size:25px;margin:12px 0}.pm-narrow p{line-height:1.6;color:var(--vm-sub);font-size:14px}.pm-vault-icon{width:55px;height:55px;display:grid;place-items:center;border-radius:13px;background:#233955;color:#b3d7ff;font-size:27px}
+.pm-vault label{display:block;font-size:13px;margin:19px 0 7px;font-weight:700}.pm-vault input:not([type=checkbox]),.pm-vault textarea{display:block;width:100%;background:#0d1727;border:1px solid #34465f;color:#ecf5ff;border-radius:9px;padding:12px 13px;outline:none;font-size:14px}.pm-vault input:focus,.pm-vault textarea:focus{border-color:#71aaff;box-shadow:0 0 0 2px #538fe433}.pm-vault textarea{resize:vertical;min-height:86px}.pm-vault-btn{border:1px solid #385271;border-radius:9px;padding:11px 18px;background:#23334b;color:#e7f1ff;cursor:pointer;font-weight:700;font-size:13px;white-space:nowrap}.pm-vault-btn.primary{background:#5b9ef1;border-color:#5b9ef1;color:#061327}.pm-vault-btn:hover{filter:brightness(1.12)}.pm-vault-btn:disabled{opacity:.45;cursor:default}.pm-vault-btn.wide{width:100%;margin-top:16px}.pm-vault-btn.muted{background:transparent;color:var(--vm-text)}.pm-vault-link{border:0;background:transparent;color:#89bcff;padding:12px;display:block;margin:auto;cursor:pointer}.pm-vault-alert{border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px}.pm-vault-alert.bad{background:#51252d;color:#ffd7de;border:1px solid #884552}.pm-vault-alert.good{background:#163d39;color:#beffeb;border:1px solid #336e63}.pm-vault-warning{color:#ffcf8a!important}.pm-vault-hint{font-size:12px!important}.pm-check{display:flex!important;align-items:center;gap:9px;line-height:1.6}.pm-recovery-value{background:#090f1a;color:#b2d6ff;padding:18px 12px;font-family:Consolas,monospace;border-radius:10px;overflow-wrap:anywhere;border:1px dashed #55718d;letter-spacing:1px;font-size:12px}
+.pm-vault-overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:25px}.pm-overview-card{background:var(--vm-card);border:1px solid var(--vm-border);border-radius:14px;padding:22px;min-height:130px;display:flex;flex-direction:column;gap:10px}.pm-overview-card>span{color:var(--vm-sub);font-size:12px}.pm-overview-card>strong{font-size:30px;letter-spacing:-1px}.pm-overview-card>small{font-size:11px;color:var(--vm-sub)}.pm-overview-card.accent>strong{font-size:20px;color:#70dec2}
+.pm-vault-tools{display:flex;gap:14px;margin:0 0 18px}.pm-vault-search{flex:1;display:flex;align-items:center;gap:10px;background:var(--vm-card);border:1px solid var(--vm-border);border-radius:10px;padding:0 13px}.pm-vault-search span{font-size:24px;color:var(--vm-sub)}.pm-vault-search input{border:0!important;background:transparent!important;box-shadow:none!important;padding-inline:0!important}.pm-cat-tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}.pm-cat-tabs button{border:1px solid var(--vm-border);background:var(--vm-card);color:var(--vm-sub);padding:7px 13px;border-radius:20px;cursor:pointer;font-size:12px}.pm-cat-tabs button.selected{background:#284a75;color:#cfe6ff;border-color:#4b82c7}.pm-vault-list{display:flex;flex-direction:column;gap:10px}.pm-vault-empty{text-align:center;padding:45px;color:var(--vm-sub);border:1px dashed var(--vm-border);border-radius:14px;font-size:28px}.pm-vault-empty p{font-size:14px}
+.pm-vault-entry{background:var(--vm-card);border:1px solid var(--vm-border);border-radius:12px;display:flex;align-items:center;gap:14px;padding:14px}.pm-entry-symbol{flex:0 0 46px;width:46px;height:46px;border-radius:11px;background:#293d5b;color:#b8d9ff;display:grid;place-items:center;font-size:19px;font-weight:800}.pm-entry-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}.pm-entry-body strong{font-size:15px;overflow-wrap:anywhere}.pm-entry-body span,.pm-entry-body small{color:var(--vm-sub);font-size:12px;overflow-wrap:anywhere}.pm-entry-body em{font-style:normal}.pm-entry-actions{display:flex;gap:5px;flex-wrap:wrap}.pm-entry-actions button{background:#203149;border:1px solid #344964;color:#bfd8f7;width:34px;height:33px;border-radius:8px;cursor:pointer}.pm-entry-actions button:hover{background:#304a70}.pm-entry-actions button.danger{color:#ff9ba6}.pm-edit{margin-bottom:20px}.pm-edit h2{margin-top:0}.pm-edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}.pm-edit-grid .pm-span{grid-column:1/-1}.pm-vault-row{display:flex;gap:9px;margin-top:17px}.pm-vault-bottom{margin-top:28px;text-align:center;color:var(--vm-sub);font-size:10px;letter-spacing:.3px}
+html[data-theme="light"] .pm-vault{--vm-bg:#f2f6fc;--vm-side:#e6eef9;--vm-card:#fff;--vm-border:#ccdaec;--vm-text:#1b2c44;--vm-sub:#5d738e;--vm-accent:#2768b9}html[data-theme="light"] .pm-vault input:not([type=checkbox]),html[data-theme="light"] .pm-vault textarea{background:#f8fbff;color:#1d304b;border-color:#b9cadf}html[data-theme="light"] .pm-vault-search input{background:transparent!important}html[data-theme="light"] .pm-side-nav{color:#19487e;background:#d5e7fc}html[data-theme="light"] .pm-entry-actions button{background:#eaf2fc;color:#2f5e93}html[data-theme="light"] .pm-vault-btn.muted{color:#25456a}html[data-theme="light"] .pm-recovery-value{background:#f1f6fd;color:#254f86}
+@@media(max-width:870px){.pm-vault-side{width:165px;flex-basis:165px;padding:22px 11px}.pm-vault-identity strong{font-size:12px}.pm-vault-main{padding:25px 19px}}@@media(max-width:620px){.pm-vault{display:block}.pm-vault-side{width:100%;min-height:auto;padding:12px 16px;gap:0;flex-direction:row;align-items:center;justify-content:space-between}.pm-side-label,.pm-side-nav,.pm-safe-dot{display:none}.pm-vault-side-footer{margin:0}.pm-vault-side-footer button{margin:0!important}.pm-vault-top{align-items:flex-start}.pm-vault-main{padding:20px 14px}.pm-vault-overview{grid-template-columns:1fr}.pm-vault-tools{flex-wrap:wrap}.pm-vault-search{min-width:100%;height:46px}.pm-edit-grid{grid-template-columns:1fr}.pm-vault-entry{flex-wrap:wrap}.pm-entry-actions{width:100%;justify-content:flex-end}.pm-narrow{margin:2vh auto;padding:22px}}
+
+/* v1.9 Vault UX revision — setup, recovery and trusted-device improvements. */
+.pm-vault{--vm-bg:#090f1c;--vm-side:#0e1626;--vm-card:#141e30;--vm-border:#25354e;--vm-text:#f1f6ff;--vm-sub:#92a6c2;--vm-accent:#80aefe;background:radial-gradient(ellipse at 85% 0%,rgba(61,112,193,.10),transparent 48%),var(--vm-bg);font-family:Segoe UI,Inter,Arial,Helvetica,sans-serif}
+.pm-vault-side{background:linear-gradient(180deg,#111e32 0%,#0c1422 100%);border-inline-end:1px solid #30405b}.pm-vault-main{max-width:1380px;padding-top:40px}
+.pm-vault-identity{padding:4px 7px}.pm-vault-identity strong{letter-spacing:-.3px}.pm-vault-side-footer{border-top:1px solid var(--vm-border);padding-top:18px}
+.pm-side-nav{display:flex;align-items:center;gap:12px;padding:13px 14px;background:linear-gradient(105deg,#283f65,#23385e);border:1px solid #426590;border-radius:12px;box-shadow:inset 3px 0 #8bbcff}
+.pm-nav-icon{font-size:20px;color:#b4d3ff}.pm-nav-current{margin-inline-start:auto;width:7px;height:7px;border-radius:100%;background:#77dfa7;box-shadow:0 0 0 4px #77dfa728}
+.pm-side-explain{font-size:12px;line-height:1.6;color:var(--vm-sub);padding:0 9px}.pm-side-explain span{color:#84b5ff;margin-inline-end:5px}
+.pm-breadcrumb{color:#6680a5}.pm-vault-top{margin-bottom:30px}.pm-vault-top h1{letter-spacing:-1.5px;font-weight:720}
+.pm-vault-card{box-shadow:0 20px 54px #0002;border-color:#30405a}.pm-onboarding{max-width:575px;margin:10px auto 60px;padding:35px 38px 38px}
+.pm-onboarding h2{font-size:30px;letter-spacing:-1px;margin:12px 0 10px}.pm-onboarding p{line-height:1.65}.pm-overline{margin-top:20px;letter-spacing:2px;font-weight:800;font-size:10px;color:var(--vm-accent)}
+.pm-vault-icon{width:64px;height:64px;font-size:31px;border:1px solid #46628b;background:linear-gradient(145deg,#355a89,#223651);box-shadow:0 10px 28px #0003;border-radius:18px}
+.pm-setup-progress{max-width:575px;margin:15px auto 24px;display:flex;align-items:center;gap:14px;color:#8da4c2}.pm-setup-progress span{font-size:13px;border:1px solid #344763;background:#1a283d;border-radius:12px;padding:11px 14px;white-space:nowrap;font-weight:750}.pm-setup-progress small{font-size:11px;font-weight:550;margin-inline-start:6px}.pm-setup-progress .active{color:#dceaff;background:#294875;border-color:#619cdb}.pm-setup-progress .done{color:#8be6ba;border-color:#3c8c79}.pm-setup-progress i{height:1px;flex:1;background:#334864}
+.pm-info-strip{background:linear-gradient(110deg,#1b3750,#172c3f);border:1px solid #3a667f;padding:15px 17px;border-radius:13px;color:#d8efff;display:flex;flex-direction:column;gap:8px;margin:19px 0 24px}.pm-info-strip strong{font-size:13px}.pm-info-strip span{font-size:12px;line-height:1.6;color:#bcd0e5}.pm-info-strip.warning{background:#3a2e24;border-color:#786444;color:#ffe4ba}.pm-info-strip.warning span{color:#ead4bb}
+.pm-vault input:not([type=checkbox]),.pm-vault textarea{border-radius:12px;border-color:#415371;padding:13px 15px;background:#0e192c}.pm-onboarding label{margin-top:19px}.pm-vault-btn{transition:filter .15s,transform .15s,border-color .15s;border-radius:11px}.pm-vault-btn:not(:disabled):hover{transform:translateY(-1px);filter:brightness(1.09)}.pm-vault-btn.primary{background:linear-gradient(115deg,#90bafd,#5698ed);border-color:#75a7f4;box-shadow:0 8px 22px #3a7cce24}.pm-onboarding .pm-vault-btn.wide{padding:14px;font-size:14px}
+.pm-pass-meter{height:5px;border-radius:9px;margin:8px 2px 0;background:#3c4e65;overflow:hidden}.pm-pass-meter>div{height:100%;background:#dfac6b;transition:width .2s}.pm-pass-meter>.ok{background:#64cfa3}.pm-setup-notice{font-size:12px;color:#a8bcd4;background:#101f33;border:1px solid #283d55;padding:12px 14px;border-radius:10px;margin-top:19px}
+.pm-secret-label{letter-spacing:.7px;font-size:11px;font-weight:800;color:#adc1df}.pm-recovery-value{padding:17px;margin-top:8px;font-size:13px;line-height:1.8;user-select:all;letter-spacing:.3px}.pm-recovery-value+.pm-vault-btn{margin-top:10px}
+.pm-hello-hero{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:22px 16px;margin-top:24px;border:1px solid #38577a;border-radius:14px;background:linear-gradient(120deg,#182e48,#19283e)}.pm-hello-glyph{font-size:46px;color:#9dd1ff}.pm-hello-hero strong{font-size:17px}.pm-hello-hero small{max-width:340px;font-size:12px;color:var(--vm-sub)}.pm-or{display:flex;align-items:center;gap:13px;justify-content:center;margin-top:21px;font-size:12px;color:var(--vm-sub)}.pm-or:before,.pm-or:after{content:"";flex:1;height:1px;background:#34445e}
+.pm-vault-hero{background:radial-gradient(circle at 80% 30%,#375d9c70,transparent 44%),linear-gradient(120deg,#1b3458,#15243d 64%,#192e4c);border:1px solid #3c5d85;border-radius:20px;padding:31px 35px;display:flex;align-items:center;justify-content:space-between;gap:15px;margin-bottom:21px;overflow:hidden;box-shadow:0 16px 46px #0002}.pm-hero-copy{max-width:540px}.pm-vault-hero h2{font-size:30px;letter-spacing:-.9px;margin:10px 0}.pm-vault-hero p{color:#b9cce6;font-size:13px;line-height:1.65;max-width:460px;margin-bottom:22px}.pm-hero-art{height:143px;width:195px;flex:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;background:radial-gradient(circle,#476fab38,transparent 75%)}.pm-hero-ring{display:grid;place-items:center;width:112px;height:112px;border-radius:50%;border:2px solid #89c9ff80;box-shadow:0 0 0 13px #90b9ff13,0 0 0 26px #90b9ff0c;font-size:68px;color:#a0d6ff}.pm-hero-art small{font-size:9px;letter-spacing:2px;color:#a7c9ed}
+.pm-vault-overview{grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-bottom:24px}.pm-overview-card{border-radius:15px;min-height:124px;background:linear-gradient(155deg,#18263c,#141e30);padding:19px 23px}.pm-overview-card strong{font-size:31px}.pm-overview-card .pm-device-state{font-size:17px;letter-spacing:0}.pm-device-banner{display:flex;gap:15px;align-items:center;border:1px solid #3a5677;background:linear-gradient(100deg,#182a40,#17253a);border-radius:14px;padding:17px 19px;margin-bottom:22px}.pm-device-banner>div:nth-child(2){flex:1;min-width:0}.pm-device-banner-icon{height:45px;width:45px;display:grid;place-items:center;font-size:24px;color:#b2d9ff;background:#2a4163;border-radius:13px;flex:none}.pm-device-banner strong{font-size:13px}.pm-device-banner p{margin:5px 0 0;color:var(--vm-sub);font-size:12px;line-height:1.45}.pm-support-note{color:var(--vm-sub);font-size:12px;padding:13px 3px;margin-bottom:13px}
+.pm-vault-entry{padding:16px 18px;border-radius:14px;transition:border-color .2s,background .2s}.pm-vault-entry:hover{border-color:#4a6384;background:#1a2a43}.pm-entry-symbol{border:1px solid #3b5d84;background:#2a466a;border-radius:13px}
+html[data-theme="light"] .pm-vault{--vm-bg:#f3f6fc;--vm-side:#eef3fb;--vm-card:#fff;--vm-border:#d3dfed;--vm-text:#1a2941;--vm-sub:#60738e;--vm-accent:#2469b5}
+html[data-theme="light"] .pm-vault-side{background:linear-gradient(180deg,#f0f5fc,#e8f0fa);border-color:#cddcec}html[data-theme="light"] .pm-vault-hero{background:radial-gradient(circle at 80% 30%,#9ac5fd60,transparent 44%),linear-gradient(125deg,#dceafa,#edf5ff)}html[data-theme="light"] .pm-vault-hero p{color:#4f6687}html[data-theme="light"] .pm-vault-hero h2{color:#183c69}html[data-theme="light"] .pm-hero-ring{border-color:#5b91c6;color:#3277b8}
+html[data-theme="light"] .pm-overview-card{background:#fff}html[data-theme="light"] .pm-device-banner{background:#e9f2ff;border-color:#bfd2e9}html[data-theme="light"] .pm-info-strip{background:#e7f3fd;color:#214c75;border-color:#c3d9eb}html[data-theme="light"] .pm-info-strip span{color:#3b617f}html[data-theme="light"] .pm-info-strip.warning{background:#fff4e5;color:#875111;border-color:#f2d5aa}html[data-theme="light"] .pm-info-strip.warning span{color:#725639}html[data-theme="light"] .pm-setup-notice{background:#ecf3fc;color:#48617c;border-color:#d3dfed}html[data-theme="light"] .pm-setup-progress span{background:#fff;border-color:#d0deed;color:#53728e}html[data-theme="light"] .pm-setup-progress .active{background:#e3f0ff;color:#17559b;border-color:#6c9ac8}html[data-theme="light"] .pm-setup-progress .done{color:#287854}html[data-theme="light"] .pm-hello-hero{background:#e8f1fc;border-color:#c2d8ed}html[data-theme="light"] .pm-onboarding{background:#fff}html[data-theme="light"] .pm-or:before,html[data-theme="light"] .pm-or:after{background:#c4d4e4}
+@@media(max-width:980px){.pm-vault-overview{grid-template-columns:repeat(2,minmax(0,1fr))}.pm-hero-art{width:130px}.pm-hero-ring{width:86px;height:86px;font-size:50px}}@@media(max-width:620px){.pm-onboarding{padding:24px 20px}.pm-vault-overview{grid-template-columns:1fr}.pm-setup-progress{gap:5px}.pm-setup-progress span{padding:7px 8px;font-size:12px}.pm-setup-progress small{display:none}.pm-vault-hero{padding:24px 20px}.pm-vault-hero h2{font-size:23px}.pm-hero-art{display:none}.pm-device-banner{flex-wrap:wrap}.pm-device-banner .pm-vault-btn{margin-inline-start:auto}.pm-side-explain{display:none}}
+
+
+/* v1.9.0 visual polish — readable form labels and recommended encrypted categories. */
+.pm-vault .pm-edit-grid{column-gap:22px;row-gap:21px}
+.pm-vault .pm-edit-grid>label{margin:0;display:flex;flex-direction:column;gap:10px;line-height:1.5;font-size:13px}
+.pm-vault .pm-edit-grid>label>input,.pm-vault .pm-edit-grid>label>textarea{margin:0;min-height:52px}
+.pm-vault .pm-edit-grid>label>textarea{min-height:104px}
+.pm-vault .pm-category-field{padding:3px 0 4px;min-width:0}
+.pm-vault .pm-field-caption{font-size:13px;font-weight:750;color:var(--vm-text);line-height:1.5;margin:0 0 5px}
+.pm-vault .pm-category-hint{font-size:12px;line-height:1.45;color:var(--vm-sub);margin:0 0 13px}
+.pm-vault .pm-category-picks{display:flex;flex-wrap:wrap;gap:9px}
+.pm-vault .pm-category-pick{display:inline-flex;gap:7px;align-items:center;justify-content:center;border:1px solid #385272;border-radius:11px;background:#1b2a40;color:#c5d6ed;padding:10px 14px;font:600 13px/1.2 Segoe UI,Arial,sans-serif;cursor:pointer;transition:background .16s,border-color .16s,transform .16s}
+.pm-vault .pm-category-pick:hover{background:#273e60;border-color:#6597d5;transform:translateY(-1px)}
+.pm-vault .pm-category-pick.selected{background:linear-gradient(110deg,#234d80,#21406d);color:#fff;border-color:#83b9fc;box-shadow:inset 0 0 0 1px #83b9fc24}
+.pm-vault .pm-category-pick:focus-visible{outline:2px solid #8dbfff;outline-offset:3px}
+.pm-vault .pm-category-custom{display:block;max-width:420px;margin:17px 0 0;font-size:12px;font-weight:650;color:var(--vm-sub)}
+.pm-vault .pm-category-custom input{margin-top:9px;min-height:49px}
+html[data-theme="light"] .pm-vault .pm-category-pick{background:#f3f7fd;border-color:#c4d4ea;color:#365577}
+html[data-theme="light"] .pm-vault .pm-category-pick:hover{background:#dfeefa;border-color:#73a5de}
+html[data-theme="light"] .pm-vault .pm-category-pick.selected{background:#d8eaff;border-color:#3779c4;color:#194d85}
+@@media(max-width:620px){.pm-vault .pm-edit-grid{row-gap:17px}.pm-vault .pm-category-pick{padding:10px 11px;font-size:12px}}
+
+
+/* v1.9 category-FIRST wizard: intentionally isolated from Login / registration and crypto UI. */
+.pm-vault .pm-vault-wizard{max-width:1040px;margin:0 auto 32px;background:linear-gradient(145deg,#17263d,#111d30);border:1px solid #304966;border-radius:22px;padding:clamp(20px,3.5vw,38px);box-shadow:0 20px 50px rgba(0,0,0,.15)}
+.pm-vault .pm-wizard-heading{margin-bottom:28px}
+.pm-vault .pm-wizard-step{font-size:11px;letter-spacing:1.9px;font-weight:800;color:#9ec8ff;text-transform:uppercase;margin-bottom:11px}
+.pm-vault .pm-wizard-heading h2,.pm-vault .pm-wizard-form-header h2{font-size:clamp(24px,3.0vw,34px);letter-spacing:-.9px;font-weight:750;margin:0 0 11px;color:var(--vm-text)}
+.pm-vault .pm-wizard-heading p,.pm-vault .pm-wizard-form-header p{font-size:14px;line-height:1.6;color:var(--vm-sub);margin:0;max-width:620px}
+.pm-vault .pm-wizard-category-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
+.pm-vault .pm-wizard-category{appearance:none;min-width:0;min-height:132px;padding:21px 16px;border-radius:15px;border:1px solid #36516f;background:linear-gradient(150deg,#1b2f4b,#15243a);color:var(--vm-text);cursor:pointer;display:flex;text-align:start;align-items:flex-start;gap:13px;transition:transform .16s,border-color .16s,background .16s,box-shadow .16s}
+.pm-vault .pm-wizard-category:hover{transform:translateY(-2px);border-color:#87b7f4;background:#233957;box-shadow:0 10px 30px #060d1955}
+.pm-vault .pm-wizard-category:focus-visible,.pm-vault .pm-wizard-back:focus-visible,.pm-vault .pm-wizard-reveal:focus-visible,.pm-vault .pm-wizard-add-field:focus-visible{outline:2px solid #a7d2ff;outline-offset:3px}
+.pm-vault .pm-wizard-category-icon{width:47px;height:47px;flex:0 0 47px;display:grid;place-items:center;font-size:24px;background:#2d4567;border-radius:13px;border:1px solid #48698f}
+.pm-vault .pm-wizard-category-text{min-width:0;display:flex;flex-direction:column;gap:8px;padding-top:2px;flex:1}
+.pm-vault .pm-wizard-category-text strong{font-size:14px;font-weight:750}
+.pm-vault .pm-wizard-category-text small{color:#a5bbd5;font-size:12px;line-height:1.5}
+.pm-vault .pm-wizard-category-next{color:#8dbafb;font-size:19px;margin-inline-start:auto}
+.pm-vault .pm-wizard-bottom{display:flex;align-items:center;justify-content:space-between;margin-top:25px;gap:14px;font-size:12px;color:var(--vm-sub)}
+.pm-vault .pm-wizard-form-header{display:flex;justify-content:space-between;align-items:center;gap:20px;margin-bottom:30px;padding-bottom:25px;border-bottom:1px solid #30445e}
+.pm-vault .pm-wizard-back{border:1px solid #47638a;background:#20334e;border-radius:11px;padding:12px 16px;color:#d4e7ff;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.pm-vault .pm-wizard-form .pm-edit-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px;row-gap:25px}
+.pm-vault .pm-wizard-form .pm-form-field{min-width:0;display:flex;flex-direction:column}
+.pm-vault .pm-wizard-form .pm-form-field>label{display:block!important;flex:none;margin:0 0 13px!important;padding:0!important;min-height:20px;line-height:1.5!important;font-size:13px;font-weight:700;color:var(--vm-text)}
+.pm-vault .pm-wizard-form .pm-form-field>input,.pm-vault .pm-wizard-form .pm-form-field>textarea{display:block;width:100%;margin:0!important;min-height:54px;padding:13px 15px;border-radius:12px}
+.pm-vault .pm-wizard-form .pm-form-field>textarea{min-height:112px;resize:vertical}
+.pm-vault .pm-wizard-form .pm-span{grid-column:1/-1}
+.pm-vault .pm-wizard-form .pm-optional{font-size:11px;color:var(--vm-sub);font-weight:500}
+.pm-vault .pm-wizard-password-input{display:flex;align-items:center;position:relative;min-width:0}
+.pm-vault .pm-wizard-password-input>input{width:100%;min-height:54px;padding-inline-end:95px!important;margin:0!important}
+.pm-vault .pm-wizard-reveal{position:absolute;inset-inline-end:8px;background:transparent;border:none;color:#8fbfff;padding:9px 11px;cursor:pointer;font-size:12px;font-weight:700;border-radius:8px}
+.pm-vault .pm-wizard-reveal:hover{background:#365076}
+.pm-vault .pm-wizard-add-field{margin-top:22px;background:transparent;border:1px dashed #5877a3;color:#bcd9fb;padding:12px 16px;border-radius:11px;font-weight:700;cursor:pointer}
+.pm-vault .pm-wizard-add-field:hover{background:#284160}
+.pm-vault .pm-wizard-extra-fields{margin-top:22px;padding-top:17px;border-top:1px solid #30435f}
+.pm-vault .pm-wizard-extra-fields h3{font-size:15px;margin:4px 0 19px}
+.pm-vault .pm-wizard-extra-field{display:grid;grid-template-columns:1fr 1fr 38px;gap:14px;align-items:end;margin-bottom:14px}
+.pm-vault .pm-wizard-remove-field{border:1px solid #71475d;background:#48283c;color:#ffc8dc;cursor:pointer;border-radius:9px;min-height:52px}
+.pm-vault .pm-wizard-form-footer{display:flex;align-items:center;justify-content:space-between;gap:18px;margin-top:32px;padding-top:23px;border-top:1px solid #30435f}
+.pm-vault .pm-wizard-encrypted{color:var(--vm-sub);font-size:12px}
+.pm-vault .pm-wizard-footer-buttons{display:flex;gap:12px;align-items:center}
+html[data-theme="light"] .pm-vault .pm-vault-wizard{background:#fff;border-color:#c9dbef;box-shadow:0 15px 46px #0b305113}
+html[data-theme="light"] .pm-vault .pm-wizard-category{background:#eff6ff;border-color:#c1d7ef;color:#1d3654}
+html[data-theme="light"] .pm-vault .pm-wizard-category:hover{background:#e1efff;border-color:#5d94cf}
+html[data-theme="light"] .pm-vault .pm-wizard-category-icon{background:#dceaff;border-color:#bdd8f6}
+html[data-theme="light"] .pm-vault .pm-wizard-category-text small{color:#526c87}
+html[data-theme="light"] .pm-vault .pm-wizard-back{background:#ebf4ff;color:#24517f;border-color:#b9d5f1}
+html[data-theme="light"] .pm-vault .pm-wizard-reveal{color:#326ca9}
+html[data-theme="light"] .pm-vault .pm-wizard-add-field{color:#326ca9}
+html[data-theme="light"] .pm-vault .pm-wizard-form-header,html[data-theme="light"] .pm-vault .pm-wizard-form-footer{border-color:#d5e4f4}
+@@media(max-width:1050px){.pm-vault .pm-wizard-category-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@@media(max-width:720px){.pm-vault .pm-wizard-category-grid{grid-template-columns:1fr}.pm-vault .pm-wizard-form .pm-edit-grid{grid-template-columns:1fr}.pm-vault .pm-wizard-category{min-height:110px}.pm-vault .pm-wizard-form-header{align-items:start;flex-direction:column}.pm-vault .pm-wizard-form-footer{align-items:start;flex-direction:column}.pm-vault .pm-wizard-extra-field{grid-template-columns:1fr 1fr 38px}}
+@@media(max-width:440px){.pm-vault .pm-wizard-extra-field{grid-template-columns:1fr 38px}.pm-vault .pm-wizard-extra-field .pm-form-field:nth-child(2){grid-column:1}.pm-vault .pm-wizard-extra-field .pm-wizard-remove-field{grid-row:1 / span 2;grid-column:2}.pm-vault .pm-wizard-footer-buttons{width:100%;justify-content:flex-end}}
+
+/* v1.9.0: real, consistent vector action icons (instead of ambiguous Unicode glyphs). */
+.pm-vault .pm-entry-actions{gap:8px;align-items:center}
+.pm-vault .pm-entry-actions button{
+    display:inline-flex;align-items:center;justify-content:center;
+    width:40px;height:40px;padding:0;border-radius:10px;
+    color:#c9e3ff;background:#203149;border:1px solid #3a5372;
+    transition:background .15s,border-color .15s,transform .15s;
+}
+.pm-vault .pm-entry-actions button svg,
+.pm-vault .pm-recovery-copy-btn svg{
+    width:20px;height:20px;flex:none;fill:none;stroke:currentColor;
+    stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;
+}
+.pm-vault .pm-entry-actions button:hover{background:#335478;border-color:#7baee7;transform:translateY(-1px)}
+.pm-vault .pm-entry-actions button:focus-visible{outline:2px solid #9ed0ff;outline-offset:3px}
+.pm-vault .pm-entry-actions button.danger{color:#ffadb9}
+.pm-vault .pm-entry-actions button.danger:hover{background:#513445;border-color:#b26c7a}
+.pm-vault .pm-entry-actions button.confirm{color:#a0e9c6;border-color:#4c8f77}
+.pm-vault .pm-recovery-copy-btn{display:flex;align-items:center;justify-content:center;gap:9px}
+html[data-theme="light"] .pm-vault .pm-entry-actions button{color:#285787;background:#edf5ff;border-color:#bcd2e9}
+html[data-theme="light"] .pm-vault .pm-entry-actions button:hover{background:#d6eaff;border-color:#6d9cce}
+html[data-theme="light"] .pm-vault .pm-entry-actions button.danger{color:#b53a58}
+html[data-theme="light"] .pm-vault .pm-entry-actions button.confirm{color:#19815a;border-color:#78b69b}
+@@media(max-width:460px){.pm-vault .pm-entry-actions{gap:6px}.pm-vault .pm-entry-actions button{width:38px;height:38px}}
+</style>

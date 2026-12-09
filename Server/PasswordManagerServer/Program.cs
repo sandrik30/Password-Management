@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Mail;
 using System.Net.Sockets;
@@ -27,7 +28,7 @@ await InitializeSchema();
 using Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
 listener.Listen(10);
-Console.WriteLine("TCP Server v1.8.0 (TLS) started on 127.0.0.1:5000");
+Console.WriteLine("TCP Server v1.9.0 (TLS + Encrypted Vault) started on 127.0.0.1:5000");
 
 // The existing custom TCP Socket remains the transport. TLS is layered on top.
 using var clientSlots = new SemaphoreSlim(32);
@@ -116,6 +117,20 @@ async Task InitializeSchema()
             expires_at TIMESTAMPTZ NOT NULL,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS vault_profiles (
+            username TEXT PRIMARY KEY,
+            salt TEXT NOT NULL,
+            master_envelope TEXT NOT NULL,
+            recovery_envelope TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS vault_entries (
+            username TEXT NOT NULL,
+            id UUID NOT NULL,
+            blob TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY(username,id)
+        );
         """;
     await using var db = await OpenDb();
     await using var command = new NpgsqlCommand(sql, db);
@@ -198,6 +213,12 @@ async Task<string> ProcessRequest(TcpRequest req)
     // Never trust data coming from the UI or console client.
     return req.Command switch
     {
+        "VAULT_PROFILE" => await VaultProfileRequest(req),
+        "VAULT_SETUP" => await VaultSetup(req),
+        "VAULT_UPDATE_MASTER" => await VaultUpdateMaster(req),
+        "VAULT_LIST" => await VaultList(req),
+        "VAULT_PUT" => await VaultPut(req),
+        "VAULT_DELETE" => await VaultDelete(req),
         "LOGIN" => await Login(req),
         "LOGOUT" => await Logout(req),
         "VALIDATE_SESSION" => await ValidateSession(req),
@@ -460,4 +481,133 @@ async Task<string> ResetPassword(TcpRequest req)
     return "passwordReset";
 }
 
-record TcpRequest(string Command, string Username, string Email, string Password, string Code = "", string SessionToken = "");
+// Tenant isolation: for every vault command the owner comes from the SESSION,
+// not from request.Username or from an ID that the caller can alter.
+async Task<string?> GetSessionUsername(NpgsqlConnection db, string? token)
+{
+    if (!SessionSecurity.IsValidToken(token)) return null;
+    await using var cmd = new NpgsqlCommand(
+        "SELECT username FROM auth_sessions WHERE token_hash=@h AND expires_at>NOW()", db);
+    cmd.Parameters.AddWithValue("h", SessionSecurity.TokenHash(token!));
+    return (await cmd.ExecuteScalarAsync()) as string;
+}
+
+static bool IsSmallBase64(string? input, int min, int max)
+{
+    if (input is null || input.Length < min || input.Length > max) return false;
+    try { Convert.FromBase64String(input); return true; }
+    catch (FormatException) { return false; }
+}
+
+static bool ValidProfile(VaultProfileData? p) => p is not null &&
+    IsSmallBase64(p.Salt, 24, 24) && Convert.FromBase64String(p.Salt).Length == 16 &&
+    IsSmallBase64(p.MasterEnvelope, 80, 120) &&
+    IsSmallBase64(p.RecoveryEnvelope, 80, 120);
+
+async Task<string> VaultProfileRequest(TcpRequest req)
+{
+    await using var db = await OpenDb();
+    string? user = await GetSessionUsername(db, req.SessionToken);
+    if (user is null) return "sessionExpired";
+    await using var cmd = new NpgsqlCommand(
+        "SELECT salt,master_envelope,recovery_envelope FROM vault_profiles WHERE username=@u", db);
+    cmd.Parameters.AddWithValue("u", user);
+    await using var reader = await cmd.ExecuteReaderAsync();
+    if (!await reader.ReadAsync()) return "vaultNotSetup";
+    return "vaultProfile|" + JsonSerializer.Serialize(new VaultProfileData(
+        reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+}
+
+async Task<string> VaultSetup(TcpRequest req)
+{
+    VaultProfileData? p;
+    try { p = JsonSerializer.Deserialize<VaultProfileData>(req.Payload ?? ""); }
+    catch (JsonException) { return "invalidRequest"; }
+    if (!ValidProfile(p)) return "invalidRequest";
+    await using var db = await OpenDb();
+    string? user = await GetSessionUsername(db, req.SessionToken);
+    if (user is null) return "sessionExpired";
+    await using var cmd = new NpgsqlCommand("""
+        INSERT INTO vault_profiles(username,salt,master_envelope,recovery_envelope)
+        VALUES(@u,@salt,@master,@recovery) ON CONFLICT(username) DO NOTHING
+        """, db);
+    cmd.Parameters.AddWithValue("u", user);
+    cmd.Parameters.AddWithValue("salt", p!.Salt);
+    cmd.Parameters.AddWithValue("master", p.MasterEnvelope);
+    cmd.Parameters.AddWithValue("recovery", p.RecoveryEnvelope);
+    return await cmd.ExecuteNonQueryAsync() == 1 ? "vaultSetup" : "vaultAlreadySetup";
+}
+
+async Task<string> VaultUpdateMaster(TcpRequest req)
+{
+    VaultMasterData? p;
+    try { p = JsonSerializer.Deserialize<VaultMasterData>(req.Payload ?? ""); }
+    catch (JsonException) { return "invalidRequest"; }
+    if (p is null || !IsSmallBase64(p.Salt, 24, 24) ||
+        Convert.FromBase64String(p.Salt).Length != 16 ||
+        !IsSmallBase64(p.MasterEnvelope, 80, 120)) return "invalidRequest";
+    await using var db = await OpenDb();
+    string? user = await GetSessionUsername(db, req.SessionToken);
+    if (user is null) return "sessionExpired";
+    await using var cmd = new NpgsqlCommand(
+        "UPDATE vault_profiles SET salt=@salt,master_envelope=@master WHERE username=@u", db);
+    cmd.Parameters.AddWithValue("salt", p.Salt);
+    cmd.Parameters.AddWithValue("master", p.MasterEnvelope);
+    cmd.Parameters.AddWithValue("u", user);
+    return await cmd.ExecuteNonQueryAsync() == 1 ? "vaultMasterUpdated" : "vaultNotSetup";
+}
+
+async Task<string> VaultList(TcpRequest req)
+{
+    if (req.Offset < 0 || req.Offset > 10000) return "invalidRequest";
+    await using var db = await OpenDb();
+    string? user = await GetSessionUsername(db, req.SessionToken);
+    if (user is null) return "sessionExpired";
+    await using var cmd = new NpgsqlCommand("""
+        SELECT id,blob FROM vault_entries WHERE username=@u ORDER BY id LIMIT 50 OFFSET @offset
+        """, db);
+    cmd.Parameters.AddWithValue("u", user);
+    cmd.Parameters.AddWithValue("offset", req.Offset);
+    var list = new List<VaultRow>();
+    await using var reader = await cmd.ExecuteReaderAsync();
+    while (await reader.ReadAsync()) list.Add(new VaultRow(reader.GetGuid(0), reader.GetString(1)));
+    return "vaultItems|" + JsonSerializer.Serialize(list);
+}
+
+async Task<string> VaultPut(TcpRequest req)
+{
+    if (!Guid.TryParse(req.ItemId, out Guid id) || id == Guid.Empty ||
+        !IsSmallBase64(req.Payload, 48, 5500)) return "invalidRequest";
+    await using var db = await OpenDb();
+    string? user = await GetSessionUsername(db, req.SessionToken);
+    if (user is null) return "sessionExpired";
+    await using var cmd = new NpgsqlCommand("""
+        INSERT INTO vault_entries(username,id,blob) VALUES(@u,@id,@blob)
+        ON CONFLICT(username,id) DO UPDATE SET blob=excluded.blob,updated_at=NOW()
+        """, db);
+    cmd.Parameters.AddWithValue("u", user);
+    cmd.Parameters.AddWithValue("id", id);
+    cmd.Parameters.AddWithValue("blob", req.Payload);
+    await cmd.ExecuteNonQueryAsync();
+    return "vaultSaved";
+}
+
+async Task<string> VaultDelete(TcpRequest req)
+{
+    if (!Guid.TryParse(req.ItemId, out Guid id) || id == Guid.Empty) return "invalidRequest";
+    await using var db = await OpenDb();
+    string? user = await GetSessionUsername(db, req.SessionToken);
+    if (user is null) return "sessionExpired";
+    await using var cmd = new NpgsqlCommand(
+        "DELETE FROM vault_entries WHERE username=@u AND id=@id", db);
+    cmd.Parameters.AddWithValue("u", user);
+    cmd.Parameters.AddWithValue("id", id);
+    await cmd.ExecuteNonQueryAsync();
+    return "vaultDeleted";
+}
+
+record VaultProfileData(string Salt, string MasterEnvelope, string RecoveryEnvelope);
+record VaultMasterData(string Salt, string MasterEnvelope);
+record VaultRow(Guid Id, string Blob);
+record TcpRequest(string Command, string Username, string Email, string Password,
+    string Code = "", string SessionToken = "", string ItemId = "", string Payload = "", int Offset = 0);
