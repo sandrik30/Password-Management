@@ -20,7 +20,7 @@
 <div class="pm-vault" dir="@(LanguageService.CurrentLanguage == "HE" ? "rtl" : "ltr")"
      @onmousedown="Touch" @onkeydown="Touch" @ontouchstart="Touch">
     <aside class="pm-vault-side">
-        <div class="pm-vault-identity"><BrandMark /><div><strong>Password Manager</strong><small>SECURE VAULT · v1.9.0</small></div></div>
+        <div class="pm-vault-identity"><BrandMark /><div><strong>Password Manager</strong><small>SECURE VAULT · v1.9.1</small></div></div>
         <div class="pm-side-label">@T("vaultWorkspace")</div>
         <div class="pm-side-nav"><span class="pm-nav-icon">▦</span> @T("vaultTitle") <span class="pm-nav-current"></span></div>
         <div class="pm-side-explain"><span>✧</span> @T("uxSideHelp")</div>
@@ -307,7 +307,7 @@
                 }
             }
         }
-        <footer class="pm-vault-bottom">AES-256-GCM · PBKDF2-SHA256 · Custom TCP + TLS · PostgreSQL &nbsp;·&nbsp; v1.9.0</footer>
+        <footer class="pm-vault-bottom">AES-256-GCM · PBKDF2-SHA256 · Custom TCP + TLS · PostgreSQL &nbsp;·&nbsp; v1.9.1</footer>
     </main>
 </div>
 
@@ -671,6 +671,13 @@
 .pm-side-label{color:var(--vm-sub);font-size:10px;letter-spacing:1.8px;font-weight:800}.pm-side-nav{border-radius:11px;background:#233955;border:1px solid #35527c;padding:14px;font-weight:700;color:#d5e7ff;font-size:14px}
 .pm-vault-side-footer{margin-top:auto;display:flex;flex-direction:column;gap:20px}.pm-safe-dot{color:#64d9bb;font-size:12px}.pm-vault-main{max-width:1200px;width:100%;margin:0 auto;padding:36px clamp(20px,4vw,62px) 24px;min-width:0}
 .pm-vault-top{display:flex;justify-content:space-between;align-items:center;gap:18px;margin-bottom:28px}.pm-vault-top h1{font-size:clamp(27px,3vw,36px);margin:8px 0 0;letter-spacing:-.8px}.pm-eyebrow{color:var(--vm-accent);font-size:10px;letter-spacing:2px;font-weight:800}.pm-vault-top-actions{display:flex;align-items:center;gap:12px;position:relative}.pm-vault-top-actions .settings-area{position:relative!important;right:auto!important;top:auto!important;left:auto!important}.pm-vault-top-actions .settings-panel{top:48px!important;right:0!important;z-index:300}
+/* Hebrew RTL: keep the settings dropdown inside the visible window. */
+.pm-vault[dir="rtl"] .pm-vault-top-actions .settings-panel {
+    right: auto !important;
+    left: 0 !important;
+    max-width: calc(100vw - 24px);
+}
+
 .pm-vault-card{background:var(--vm-card);border:1px solid var(--vm-border);border-radius:16px;padding:28px;box-shadow:0 12px 35px rgba(0,0,0,.11)}.pm-narrow{max-width:520px;margin:5vh auto}.pm-narrow h2{font-size:25px;margin:12px 0}.pm-narrow p{line-height:1.6;color:var(--vm-sub);font-size:14px}.pm-vault-icon{width:55px;height:55px;display:grid;place-items:center;border-radius:13px;background:#233955;color:#b3d7ff;font-size:27px}
 .pm-vault label{display:block;font-size:13px;margin:19px 0 7px;font-weight:700}.pm-vault input:not([type=checkbox]),.pm-vault textarea{display:block;width:100%;background:#0d1727;border:1px solid #34465f;color:#ecf5ff;border-radius:9px;padding:12px 13px;outline:none;font-size:14px}.pm-vault input:focus,.pm-vault textarea:focus{border-color:#71aaff;box-shadow:0 0 0 2px #538fe433}.pm-vault textarea{resize:vertical;min-height:86px}.pm-vault-btn{border:1px solid #385271;border-radius:9px;padding:11px 18px;background:#23334b;color:#e7f1ff;cursor:pointer;font-weight:700;font-size:13px;white-space:nowrap}.pm-vault-btn.primary{background:#5b9ef1;border-color:#5b9ef1;color:#061327}.pm-vault-btn:hover{filter:brightness(1.12)}.pm-vault-btn:disabled{opacity:.45;cursor:default}.pm-vault-btn.wide{width:100%;margin-top:16px}.pm-vault-btn.muted{background:transparent;color:var(--vm-text)}.pm-vault-link{border:0;background:transparent;color:#89bcff;padding:12px;display:block;margin:auto;cursor:pointer}.pm-vault-alert{border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px}.pm-vault-alert.bad{background:#51252d;color:#ffd7de;border:1px solid #884552}.pm-vault-alert.good{background:#163d39;color:#beffeb;border:1px solid #336e63}.pm-vault-warning{color:#ffcf8a!important}.pm-vault-hint{font-size:12px!important}.pm-check{display:flex!important;align-items:center;gap:9px;line-height:1.6}.pm-recovery-value{background:#090f1a;color:#b2d6ff;padding:18px 12px;font-family:Consolas,monospace;border-radius:10px;overflow-wrap:anywhere;border:1px dashed #55718d;letter-spacing:1px;font-size:12px}
 .pm-vault-overview{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin-bottom:25px}.pm-overview-card{background:var(--vm-card);border:1px solid var(--vm-border);border-radius:14px;padding:22px;min-height:130px;display:flex;flex-direction:column;gap:10px}.pm-overview-card>span{color:var(--vm-sub);font-size:12px}.pm-overview-card>strong{font-size:30px;letter-spacing:-1px}.pm-overview-card>small{font-size:11px;color:var(--vm-sub)}.pm-overview-card.accent>strong{font-size:20px;color:#70dec2}

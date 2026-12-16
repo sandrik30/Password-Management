@@ -28,7 +28,7 @@ await InitializeSchema();
 using Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
 listener.Listen(10);
-Console.WriteLine("TCP Server v1.9.0 (TLS + Encrypted Vault) started on 127.0.0.1:5000");
+Console.WriteLine("TCP Server v1.9.1 (TLS + Encrypted Vault) started on 127.0.0.1:5000");
 
 // The existing custom TCP Socket remains the transport. TLS is layered on top.
 using var clientSlots = new SemaphoreSlim(32);
