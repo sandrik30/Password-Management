@@ -69,3 +69,13 @@ html[data-theme="light"] .login-page #pm-user:autofill {
 }
 /* Prevent the default Windows password-reveal icon overlapping our Show button. */
 .login-page #pm-login-pass::-ms-reveal {display:none;}
+
+/* v1.10.0: external Google sign-in; retain the existing local sign-in design. */
+.pm-oauth-separator { display:flex; align-items:center; gap:12px; margin:17px 0 12px; font-size:13px; color:inherit; }
+.pm-oauth-separator::before,.pm-oauth-separator::after { content:""; height:1px; flex:1; background:currentColor; opacity:.2; }
+.pm-google-button { width:100%; min-height:44px; border:1px solid #3b4c69; border-radius:9px; background:#182235; color:#e7effa; font-size:14px; font-weight:600; cursor:pointer; padding:10px 14px; }
+.pm-google-button:hover:not(:disabled) { background:#22334c; }
+.pm-google-button:focus-visible { outline:2px solid #60a5fa; outline-offset:3px; }
+.pm-google-button:disabled { opacity:.55; cursor:not-allowed; }
+html[data-theme="light"] .pm-google-button { background:#fff; color:#263650; border-color:#afbed3; }
+html[data-theme="light"] .pm-google-button:hover:not(:disabled) { background:#e9eff8; }

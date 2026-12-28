@@ -2,6 +2,8 @@
 @using Microsoft.AspNetCore.Components.Web
 @page "/"
 
+@implements IDisposable
+@using System.Threading
 @using System.Reflection
 @using PasswordManager.UI.Services
 @using PasswordManager.UI.Components
@@ -71,6 +73,14 @@ else
             <button type="button" class="login-button" disabled="@busy" @onclick="HandleLogin">
                 @(busy ? LanguageService.GetText("pleaseWait") : LanguageService.GetText("loginButton"))
             </button>
+            <div class="pm-oauth-separator"><span>@LanguageService.GetText("oauthOr")</span></div>
+            <button type="button" class="pm-google-button" disabled="@busy" @onclick="HandleGoogle">
+                @LanguageService.GetText("googleContinue")
+            </button>
+            @if (googleCancellation is not null)
+            {
+                <button type="button" class="pm-secondary-action" @onclick="CancelGoogle">@LanguageService.GetText("googleCancel")</button>
+            }
             <p role="status" class="login-message @messageClass">@message</p>
             <div class="register-text">
                 @LanguageService.GetText("noAccount") <a href="/register">@LanguageService.GetText("signUp")</a>
@@ -84,6 +94,41 @@ else
  }
 
 @code {
+    private CancellationTokenSource? googleCancellation;
+    private bool disposed;
+
+    private void CancelGoogle() => googleCancellation?.Cancel();
+
+    public void Dispose()
+    {
+        disposed = true;
+        googleCancellation?.Cancel();
+    }
+
+    private async Task HandleGoogle()
+    {
+        if (busy || disposed) return;
+        busy = true;
+        using var cancellation = new CancellationTokenSource();
+        googleCancellation = cancellation;
+        message = LanguageService.GetText("googleWaiting");
+        messageClass = "";
+        try
+        {
+            string result = await TcpClient.LoginWithGoogleAsync(cancellation.Token, LanguageService.CurrentLanguage);
+            if (disposed) return;
+            loggedIn = result == "loginSuccess";
+            password = "";
+            message = LanguageService.GetText(result);
+            messageClass = loggedIn ? "success-message" : "error-message";
+        }
+        finally
+        {
+            googleCancellation = null;
+            busy = false;
+        }
+    }
+
     private string username = "";
     private string password = "";
     private string passwordInputType = "password";

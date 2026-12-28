@@ -2,6 +2,8 @@
 @using Microsoft.AspNetCore.Components.Web
 @page "/register"
 
+@implements IDisposable
+@using System.Threading
 @using System.Reflection
 @using PasswordManager.UI.Services
 @using PasswordManager.UI.Components
@@ -14,6 +16,7 @@
 
 @inject LanguageService LanguageService
 @inject TcpClientService TcpClient
+@inject NavigationManager Navigation
 <div class="register-page @(LanguageService.CurrentLanguage == "HE" ? "hebrew" : "")">
 
     <section class="welcome-section">
@@ -70,6 +73,14 @@
                 <button type="button" class="register-button" disabled="@busy" @onclick="CreateAccount">
                     @(busy ? LanguageService.GetText("pleaseWait") : LanguageService.GetText("createAccount"))
                 </button>
+                <div class="pm-oauth-separator"><span>@LanguageService.GetText("oauthOr")</span></div>
+                <button type="button" class="pm-google-button" disabled="@busy" @onclick="HandleGoogle">
+                    @LanguageService.GetText("googleContinue")
+                </button>
+                @if (googleCancellation is not null)
+                {
+                    <button type="button" class="pm-secondary-action" @onclick="CancelGoogle">@LanguageService.GetText("googleCancel")</button>
+                }
             }
             else
             {
@@ -97,6 +108,41 @@
 
 
 @code {
+    private CancellationTokenSource? googleCancellation;
+    private bool disposed;
+
+    private void CancelGoogle() => googleCancellation?.Cancel();
+
+    public void Dispose()
+    {
+        disposed = true;
+        googleCancellation?.Cancel();
+    }
+
+    private async Task HandleGoogle()
+    {
+        if (busy || disposed) return;
+        busy = true;
+        using var cancellation = new CancellationTokenSource();
+        googleCancellation = cancellation;
+        message = LanguageService.GetText("googleWaiting");
+        messageClass = "";
+        try
+        {
+            string result = await TcpClient.LoginWithGoogleAsync(cancellation.Token, LanguageService.CurrentLanguage);
+            if (disposed) return;
+            password = "";
+            confirmPassword = "";
+            if (result == "loginSuccess") Navigation.NavigateTo("/");
+            else ShowResult(result);
+        }
+        finally
+        {
+            googleCancellation = null;
+            busy = false;
+        }
+    }
+
     private string username = "", email = "", password = "", confirmPassword = "", verificationCode = "";
     private string passwordInputType = "password", confirmPasswordInputType = "password";
     private string message = "", messageClass = "";
