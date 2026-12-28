@@ -19,6 +19,7 @@ string connectionString = configuration.GetConnectionString("PostgreSQL")
 const int port = 5000;
 const int maxRequestBytes = 8192;
 var loginLimiter = new LoginAttemptLimiter();
+var googleOAuth = new GoogleOAuth(configuration["OAuth:Google:ClientId"], configuration["OAuth:Google:ClientSecret"]);
 using var tlsCertificate = TlsCertificateLoader.Load(configuration["Tls:CertificateThumbprint"]);
 const int maxAttempts = 5;
 TimeSpan codeLifetime = TimeSpan.FromMinutes(10);
@@ -28,7 +29,7 @@ await InitializeSchema();
 using Socket listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
 listener.Bind(new IPEndPoint(IPAddress.Loopback, port));
 listener.Listen(10);
-Console.WriteLine("TCP Server v1.9.1 (TLS + Encrypted Vault) started on 127.0.0.1:5000");
+Console.WriteLine("TCP Server v1.10.0-alpha.1 (TLS + Encrypted Vault + Google OAuth) started on 127.0.0.1:5000");
 
 // The existing custom TCP Socket remains the transport. TLS is layered on top.
 using var clientSlots = new SemaphoreSlim(32);
@@ -95,6 +96,16 @@ async Task<string?> ReadRequestLineAsync(Stream stream, CancellationToken ct)
 async Task InitializeSchema()
 {
     const string sql = """
+        CREATE TABLE IF NOT EXISTS oauth_accounts (
+            provider TEXT NOT NULL,
+            provider_user_id TEXT NOT NULL,
+            username TEXT NOT NULL,
+            email TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            last_login_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY(provider, provider_user_id),
+            UNIQUE(provider, username)
+        );
         CREATE TABLE IF NOT EXISTS pending_registrations (
             email TEXT PRIMARY KEY,
             username TEXT NOT NULL,
@@ -220,6 +231,9 @@ async Task<string> ProcessRequest(TcpRequest req)
         "VAULT_PUT" => await VaultPut(req),
         "VAULT_DELETE" => await VaultDelete(req),
         "LOGIN" => await Login(req),
+        "GOOGLE_BEGIN" => GoogleBegin(req),
+        "GOOGLE_COMPLETE" => await GoogleComplete(req),
+        "GOOGLE_CANCEL" => GoogleCancel(req),
         "LOGOUT" => await Logout(req),
         "VALIDATE_SESSION" => await ValidateSession(req),
         "REGISTER" => await Register(req),
@@ -268,6 +282,111 @@ async Task<string> Login(TcpRequest req)
     await session.ExecuteNonQueryAsync();
     // Token is sent only inside an authenticated TLS stream.
     return "loginSuccess|" + token;
+}
+
+string GoogleBegin(TcpRequest req)
+{
+    if (!googleOAuth.IsConfigured) return "googleNotConfigured";
+    if (req.Offset is < 1024 or > 65535) return "invalidRequest";
+    var start = googleOAuth.Begin(req.Offset);
+    return start is null ? "googleBusy" : "googleStart|" + JsonSerializer.Serialize(start);
+}
+
+string GoogleCancel(TcpRequest req)
+{
+    googleOAuth.Cancel(req.ItemId);
+    return "googleCancelled";
+}
+
+async Task<string> GoogleComplete(TcpRequest req)
+{
+    if (!googleOAuth.IsConfigured) return "googleNotConfigured";
+    var flow = googleOAuth.Take(req.ItemId, req.Payload);
+    if (flow is null) return "googleExpired";
+
+    GoogleIdentity? identity;
+    try
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        identity = await googleOAuth.ExchangeAsync(flow, req.Code, timeout.Token);
+    }
+    catch (Exception ex)
+    {
+        // Never include provider responses, authorization codes or ID tokens in logs.
+        Console.Error.WriteLine($"Google OAuth failed: {ex.GetType().Name}");
+        return "googleFailed";
+    }
+    if (identity is null || !IsValidEmail(identity.Email)) return "googleFailed";
+
+    await using var db = await OpenDb();
+    await using var tx = await db.BeginTransactionAsync();
+    // Serialize creation against normal email verification and simultaneous OAuth callbacks.
+    await using (var gate = new NpgsqlCommand("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE", db, tx))
+        await gate.ExecuteNonQueryAsync();
+
+    string? username;
+    await using (var lookup = new NpgsqlCommand("""
+        SELECT a.username FROM oauth_accounts a
+        JOIN users u ON u.username = a.username
+        WHERE a.provider='google' AND a.provider_user_id=@sub
+        """, db, tx))
+    {
+        lookup.Parameters.AddWithValue("sub", identity.Subject);
+        username = await lookup.ExecuteScalarAsync() as string;
+    }
+
+    if (username is null)
+    {
+        // Never auto-link an existing account based on an email claim.
+        if (await UserExists(db, identity.Email)) return "googleAccountExists";
+        username = "google_" + Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        if (await UserExists(db, identity.Email, username)) return "googleFailed";
+
+        // The marker cannot be verified by PasswordHashing.Verify, and no password is generated.
+        // Password reset for OAuth-only accounts is disabled until an authenticated set-password flow exists.
+        await using (var insert = new NpgsqlCommand(
+            "INSERT INTO users(username,email,password_hash) VALUES(@u,@e,@h)", db, tx))
+        {
+            insert.Parameters.AddWithValue("u", username);
+            insert.Parameters.AddWithValue("e", identity.Email);
+            insert.Parameters.AddWithValue("h", GoogleOAuth.PasswordlessMarker);
+            await insert.ExecuteNonQueryAsync();
+        }
+        await using (var link = new NpgsqlCommand("""
+            INSERT INTO oauth_accounts(provider,provider_user_id,username,email)
+            VALUES('google',@sub,@u,@e)
+            """, db, tx))
+        {
+            link.Parameters.AddWithValue("sub", identity.Subject);
+            link.Parameters.AddWithValue("u", username);
+            link.Parameters.AddWithValue("e", identity.Email);
+            await link.ExecuteNonQueryAsync();
+        }
+    }
+    else
+    {
+        // A changed provider email does not change the user or reassign their vault.
+        await using var update = new NpgsqlCommand("""
+            UPDATE oauth_accounts SET last_login_at=NOW(), email=@e
+            WHERE provider='google' AND provider_user_id=@sub
+            """, db, tx);
+        update.Parameters.AddWithValue("sub", identity.Subject);
+        update.Parameters.AddWithValue("e", identity.Email);
+        await update.ExecuteNonQueryAsync();
+    }
+
+    string token = SessionSecurity.NewToken();
+    await using (var session = new NpgsqlCommand(
+        "INSERT INTO auth_sessions(token_hash,username,expires_at) VALUES(@h,@u,@exp)", db, tx))
+    {
+        session.Parameters.AddWithValue("h", SessionSecurity.TokenHash(token));
+        session.Parameters.AddWithValue("u", username);
+        session.Parameters.AddWithValue("exp", DateTime.UtcNow.AddMinutes(30));
+        await session.ExecuteNonQueryAsync();
+    }
+    await tx.CommitAsync();
+    // Only the Password Manager session and authoritative username return over the pinned TLS channel.
+    return "googleSuccess|" + JsonSerializer.Serialize(new { Token = token, Username = username });
 }
 
 async Task<string> ValidateSession(TcpRequest req)
@@ -410,6 +529,8 @@ async Task<string> VerifyEmail(TcpRequest req)
         if (await reader.ReadAsync()) { name = reader.GetString(0); passwordHash = reader.GetString(1); }
     }
     if (name is null || passwordHash is null) return "codeExpired";
+    await using (var gate = new NpgsqlCommand("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE", db, tx))
+        await gate.ExecuteNonQueryAsync();
     if (await UserExists(db, email, name)) return "userAlreadyExists";
     await using var insert = new NpgsqlCommand(
         "INSERT INTO users(username, email, password_hash) VALUES(@u,@e,@h)", db, tx);
@@ -428,7 +549,13 @@ async Task<string> RequestReset(TcpRequest req)
     if (!IsMailReady()) return "emailNotConfigured";
     await using var db = await OpenDb();
     // The response does not disclose whether an account exists.
-    if (!await UserExists(db, email)) return "resetRequested";
+    await using (var eligible = new NpgsqlCommand(
+        "SELECT COUNT(*) FROM users WHERE lower(email)=@e AND password_hash<>@marker", db))
+    {
+        eligible.Parameters.AddWithValue("e", email);
+        eligible.Parameters.AddWithValue("marker", GoogleOAuth.PasswordlessMarker);
+        if ((long)(await eligible.ExecuteScalarAsync() ?? 0L) != 1) return "resetRequested";
+    }
     if (await IsCooldown(db, "password_reset_tokens", email)) return "resetRequested";
     string code = MakeCode();
     if (!await SendCodeEmail(email, code, "reset")) return "emailSendFailed";
@@ -469,10 +596,11 @@ async Task<string> ResetPassword(TcpRequest req)
     remove.Parameters.AddWithValue("c", CodeHash("reset", email, req.Code ?? ""));
     if (await remove.ExecuteNonQueryAsync() != 1) return "codeExpired";
     await using var change = new NpgsqlCommand(
-        "UPDATE users SET password_hash=@h WHERE lower(email)=@e", db, tx);
+        "UPDATE users SET password_hash=@h WHERE lower(email)=@e AND password_hash<>@marker", db, tx);
+    change.Parameters.AddWithValue("marker", GoogleOAuth.PasswordlessMarker);
     change.Parameters.AddWithValue("h", HashPassword(req.Password ?? ""));
     change.Parameters.AddWithValue("e", email);
-    if (await change.ExecuteNonQueryAsync() < 1) return "invalidRequest";
+    if (await change.ExecuteNonQueryAsync() != 1) return "invalidRequest";
     await using var revoke = new NpgsqlCommand(
         "DELETE FROM auth_sessions WHERE username IN (SELECT username FROM users WHERE lower(email)=@e)", db, tx);
     revoke.Parameters.AddWithValue("e", email);

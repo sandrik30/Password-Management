@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Security;
@@ -18,6 +20,7 @@ namespace PasswordManager.ClientCore;
 public sealed class TcpClientService
 {
     private const int Port = 5000;
+    private int googleFlowActive;
     private string? sessionToken; // In-memory only: no plaintext tokens in settings.json.
     private string? currentUsername; // Device unlock must never cross user accounts.
     public bool HasSession => !string.IsNullOrEmpty(sessionToken);
@@ -25,6 +28,7 @@ public sealed class TcpClientService
 
     public async Task<string> LoginAsync(string username, string password)
     {
+        if (Volatile.Read(ref googleFlowActive) != 0) return "googleBusy";
         string result = await SendAsync(new TcpRequest("LOGIN", username, "", password));
         if (result.StartsWith("loginSuccess|", StringComparison.Ordinal))
         {
@@ -37,6 +41,94 @@ public sealed class TcpClientService
         sessionToken = null;
         currentUsername = null;
         return result;
+    }
+
+    private sealed record GoogleStart(string Handle, string State, string Url);
+    private sealed record GoogleSession(string Token, string Username);
+
+    public async Task<string> LoginWithGoogleAsync(CancellationToken cancellation, string language = "EN")
+    {
+        if (HasSession || Interlocked.CompareExchange(ref googleFlowActive, 1, 0) != 0)
+            return "googleBusy";
+        string? handle = null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            timeout.CancelAfter(TimeSpan.FromMinutes(5));
+            using var callback = new GoogleLoopback();
+            string reply = await SendAsync(new TcpRequest("GOOGLE_BEGIN", "", "", "", Offset: callback.Port), timeout.Token);
+            if (!reply.StartsWith("googleStart|", StringComparison.Ordinal))
+                return reply is "googleNotConfigured" or "googleBusy" ? reply : "googleFailed";
+
+            var start = JsonSerializer.Deserialize<GoogleStart>(reply["googleStart|".Length..]);
+            if (start is null || start.Handle is not { Length: 43 } || start.State is not { Length: 43 })
+                return "googleFailed";
+            handle = start.Handle;
+            if (!Uri.TryCreate(start.Url, UriKind.Absolute, out var url) ||
+                url.Scheme != "https" || url.Host != "accounts.google.com" ||
+                url.Port != 443 || url.UserInfo.Length != 0 ||
+                url.AbsolutePath != "/o/oauth2/v2/auth" || url.Fragment.Length != 0)
+                return "googleFailed";
+            var query = GoogleLoopback.ParseQuery(url.Query);
+            if (query is null || !query.TryGetValue("state", out var state) || state != start.State ||
+                !query.TryGetValue("redirect_uri", out var redirect) ||
+                redirect != $"http://127.0.0.1:{callback.Port}/oauth/callback")
+                return "googleFailed";
+
+            // Launch the actual default browser; never show a provider password form inside our app.
+            timeout.Token.ThrowIfCancellationRequested();
+            using var browser = Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
+            string? code = await callback.WaitAsync(start.State, language, timeout.Token);
+            if (code is null) return "googleCancelled";
+            timeout.Token.ThrowIfCancellationRequested();
+
+            // The server does the code exchange and ID-token validation. The desktop receives only our session.
+            reply = await SendAsync(new TcpRequest("GOOGLE_COMPLETE", "", "", "", Code: code,
+                ItemId: handle, Payload: start.State), timeout.Token);
+            if (!reply.StartsWith("googleSuccess|", StringComparison.Ordinal))
+                return reply is "googleAccountExists" or "googleExpired" or "googleNotConfigured" or "googleFailed"
+                    ? reply : "googleFailed";
+            var session = JsonSerializer.Deserialize<GoogleSession>(reply["googleSuccess|".Length..]);
+            if (session is null || session.Token is null || !IsValidToken(session.Token) ||
+                session.Username is not { Length: > 0 and <= 64 } ||
+                !System.Text.RegularExpressions.Regex.IsMatch(session.Username, @"\A[A-Za-z0-9_.-]{3,64}\z"))
+                return "googleFailed";
+
+            // Do not replace a separately established session or sign in after page cancellation.
+            if (timeout.IsCancellationRequested || HasSession)
+            {
+                try
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await SendAsync(new TcpRequest("LOGOUT", "", "", "", SessionToken: session.Token), cleanup.Token);
+                }
+                catch (Exception) { }
+                return "googleCancelled";
+            }
+            handle = null; // Successful completion already consumed the server-side handle.
+            sessionToken = session.Token;
+            currentUsername = session.Username.ToLowerInvariant();
+            return "loginSuccess";
+        }
+        catch (OperationCanceledException) { return cancellation.IsCancellationRequested ? "googleCancelled" : "googleExpired"; }
+        catch (Exception ex) when (ex is Win32Exception or SocketException or IOException or
+            AuthenticationException or InvalidOperationException or JsonException or TimeoutException or
+            ArgumentException or UnauthorizedAccessException or NotSupportedException)
+        { return "googleFailed"; }
+        finally
+        {
+            // Release abandoned server state as well as the local listener.
+            if (handle is not null)
+            {
+                try
+                {
+                    using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await SendAsync(new TcpRequest("GOOGLE_CANCEL", "", "", "", ItemId: handle), cleanup.Token);
+                }
+                catch (Exception) { }
+            }
+            Interlocked.Exchange(ref googleFlowActive, 0);
+        }
     }
 
     public Task<string> RegisterAsync(string username, string email, string password) =>
@@ -178,7 +270,7 @@ public sealed class TcpClientService
         }
     }
 
-    private static async Task<string> SendAsync(TcpRequest request)
+    private static async Task<string> SendAsync(TcpRequest request, CancellationToken cancellation = default)
     {
         // Fail closed if the user has not installed and pinned the local certificate.
         string pinPath = Path.Combine(
@@ -187,7 +279,8 @@ public sealed class TcpClientService
         if (!File.Exists(pinPath))
             throw new InvalidOperationException("TLS setup missing. Run Setup-Local-TLS-v1.8.0.ps1.");
 
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        timeout.CancelAfter(TimeSpan.FromSeconds(40));
         using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         await socket.ConnectAsync(IPAddress.Loopback, Port, timeout.Token);
         using var transport = new NetworkStream(socket, ownsSocket: false);
